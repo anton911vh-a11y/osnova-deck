@@ -54,7 +54,7 @@ export function detectPlatform(
 }
 
 export const PLATFORM = detectPlatform();
-const VERSION = "0.0.42";
+const VERSION = "0.0.43";
 
 const usage = `osnova-deck-host pair <CODE> --relay <URL> [--name <NAME>]
 osnova-deck-host run

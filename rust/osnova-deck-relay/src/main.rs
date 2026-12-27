@@ -1622,6 +1622,11 @@ async fn handle_tunnel(state: Arc<AppState>, host_id: String, socket: WebSocket)
         .trim_start_matches("http://")
         .to_string();
 
+    let mut last_activity = std::time::Instant::now();
+    let mut heartbeat = tokio::time::interval(std::time::Duration::from_secs(25));
+    heartbeat.tick().await;
+    let idle_timeout = std::time::Duration::from_secs(90);
+
     loop {
         tokio::select! {
             outgoing = rx.recv() => {
@@ -1630,8 +1635,20 @@ async fn handle_tunnel(state: Arc<AppState>, host_id: String, socket: WebSocket)
                     break;
                 }
             }
+            _ = heartbeat.tick() => {
+                if last_activity.elapsed() > idle_timeout {
+                    break;
+                }
+                if write.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    break;
+                }
+                if let Ok(line) = serde_json::to_string(&json!({ "type": "ping", "t": now_ms() })) {
+                    let _ = tx.send(line);
+                }
+            }
             incoming = read.next() => match incoming {
                 Some(Ok(Message::Text(text))) => {
+                    last_activity = std::time::Instant::now();
                     let Ok(frame) = serde_json::from_str::<Value>(&text) else { continue; };
                     match frame.get("type").and_then(Value::as_str).unwrap_or("") {
                         "hello" => {
@@ -1652,6 +1669,7 @@ async fn handle_tunnel(state: Arc<AppState>, host_id: String, socket: WebSocket)
                                 let _ = tx.send(line);
                             }
                         }
+                        "pong" => {}
                         "cmd.result" => {
                             if let Some(id) = frame.get("id").and_then(Value::as_str) {
                                 if let Some(waiter) = state.pending_cmds.lock().unwrap().remove(id) {
@@ -1662,12 +1680,18 @@ async fn handle_tunnel(state: Arc<AppState>, host_id: String, socket: WebSocket)
                         _ => {}
                     }
                 }
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {
+                    last_activity = std::time::Instant::now();
+                }
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                 _ => {}
             }
         }
     }
-    state.tunnels.lock().unwrap().remove(&host_id);
+    let mut tunnels = state.tunnels.lock().unwrap();
+    if tunnels.get(&host_id).is_some_and(|current| current.same_channel(&tx)) {
+        tunnels.remove(&host_id);
+    }
 }
 
 async fn connect_html_page() -> Response {
@@ -2341,7 +2365,7 @@ mod tests {
         let code_v: Value = serde_json::from_slice(&axum::body::to_bytes(code_r.into_body(), 65536).await.unwrap()).unwrap();
         let claim_r = app.clone().oneshot(Request::builder().method("POST").uri("/v1/pairing/claim")
             .header("content-type", "application/json")
-            .body(Body::from(json!({"code": code_v["code"], "host": {"name":"PC","platform":"linux","version":"0.0.42","agents":[]}}).to_string())).unwrap()).await.unwrap();
+            .body(Body::from(json!({"code": code_v["code"], "host": {"name":"PC","platform":"linux","version":"0.0.43","agents":[]}}).to_string())).unwrap()).await.unwrap();
         let claim_v: Value = serde_json::from_slice(&axum::body::to_bytes(claim_r.into_body(), 65536).await.unwrap()).unwrap();
         let host_id = claim_v["hostId"].as_str().unwrap();
 
@@ -2398,7 +2422,7 @@ mod tests {
         // Reverse QR pairing session from unpaired PC
         let start = app.clone().oneshot(Request::builder().method("POST").uri("/v1/pairing/host-sessions")
             .header("content-type", "application/json")
-            .body(Body::from(r#"{"host":{"name":"Lab PC","platform":"linux-x64","version":"0.0.42","agents":[]}}"#)).unwrap()).await.unwrap();
+            .body(Body::from(r#"{"host":{"name":"Lab PC","platform":"linux-x64","version":"0.0.43","agents":[]}}"#)).unwrap()).await.unwrap();
         assert_eq!(start.status(), StatusCode::CREATED);
         let sv: Value = serde_json::from_slice(&axum::body::to_bytes(start.into_body(), 65536).await.unwrap()).unwrap();
         let sid = sv["sessionId"].as_str().unwrap();

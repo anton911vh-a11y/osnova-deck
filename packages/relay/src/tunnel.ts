@@ -5,6 +5,13 @@ import { agentError, ApiError, offline } from "./http.ts";
 export const BUFFER_LIMIT = 4 * 1024 * 1024;
 type Receiver = (frame: TunnelFrame | undefined) => void;
 
+export interface TunnelCloseInfo {
+  code: number;
+  reason: string;
+  uptimeMs: number;
+  timedOut: boolean;
+}
+
 export function bytes(data: RawData): Buffer {
   return Array.isArray(data) ? Buffer.concat(data) : Buffer.isBuffer(data) ? data : Buffer.from(data);
 }
@@ -20,7 +27,9 @@ export class Tunnel {
   private receivers = new Map<string, Receiver>();
   private paused = new Set<string>();
   private helloReceived = false;
-  private ping?: number;
+  private lastActivity = Date.now();
+  private connectedAt = Date.now();
+  private timedOut = false;
   private heartbeat: NodeJS.Timeout;
   private helloTimeout: NodeJS.Timeout;
   lastSeen = new Date().toISOString();
@@ -29,29 +38,45 @@ export class Tunnel {
     readonly ws: WebSocket,
     onHello: (frame: HelloFrame) => void,
     onEvent: (frame: EventFrame) => void,
-    onClose: () => void,
+    onClose: (info: TunnelCloseInfo) => void,
     onError: (error: unknown) => void,
+    options: { heartbeatMs?: number; idleTimeoutMs?: number } = {},
   ) {
+    const heartbeatMs = options.heartbeatMs ?? 25_000;
+    const idleTimeoutMs = options.idleTimeoutMs ?? 90_000;
+    const touch = () => {
+      this.lastActivity = Date.now();
+      this.lastSeen = new Date().toISOString();
+    };
     this.helloTimeout = setTimeout(() => ws.terminate(), 10_000);
     this.heartbeat = setInterval(() => {
-      if (this.ping !== undefined) return ws.terminate();
-      this.ping = Date.now();
-      this.send({ type: "ping", t: this.ping });
-    }, 25_000);
+      if (Date.now() - this.lastActivity > idleTimeoutMs) {
+        this.timedOut = true;
+        ws.terminate();
+        return;
+      }
+      if (ws.readyState === WebSocket.OPEN) {
+        try { ws.ping(); } catch { /* ignore send errors; close handler will clean up */ }
+      }
+      this.send({ type: "ping", t: Date.now() });
+    }, heartbeatMs);
 
+    ws.on("pong", touch);
+    ws.on("ping", touch);
     ws.on("message", (raw, binary) => {
       try {
         const value: unknown = binary ? null : JSON.parse(bytes(raw).toString());
         if (!isTunnelFrame(value)) return ws.close(1002, "Invalid tunnel frame");
-        this.lastSeen = new Date().toISOString();
+        touch();
         if (!this.helloReceived) {
           if (value.type !== "hello") return ws.close(1002, "Expected hello");
           onHello(value);
           this.helloReceived = true;
+          this.connectedAt = Date.now();
           clearTimeout(this.helloTimeout);
           return;
         }
-        if (value.type === "pong" && value.t === this.ping) this.ping = undefined;
+        if (value.type === "pong") return;
         if (value.type === "ping") this.send({ type: "pong", t: value.t });
         if (value.type === "event") onEvent(value);
         const id = "streamId" in value ? value.streamId : "channelId" in value ? value.channelId : value.id;
@@ -61,13 +86,18 @@ export class Tunnel {
         ws.close(1002, "Tunnel frame rejected");
       }
     });
-    ws.once("close", () => {
+    ws.once("close", (code, reasonBuf) => {
       clearInterval(this.heartbeat);
       clearTimeout(this.helloTimeout);
       for (const receive of this.receivers.values()) receive(undefined);
       this.receivers.clear();
       this.paused.clear();
-      onClose();
+      onClose({
+        code,
+        reason: reasonBuf.toString("utf8"),
+        uptimeMs: Math.max(0, Date.now() - this.connectedAt),
+        timedOut: this.timedOut,
+      });
     });
   }
 

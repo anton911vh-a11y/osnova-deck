@@ -63,7 +63,7 @@ internal class AcpViewModel(
                 mutable.update { it.copy(online = false, approvals = emptyList()) }
             }
             delay(backoff)
-            backoff = (backoff * 2).coerceAtMost(60_000)
+            backoff = (backoff * 2).coerceAtMost(10_000)
         }
     }
 

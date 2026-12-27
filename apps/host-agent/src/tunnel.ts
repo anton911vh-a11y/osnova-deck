@@ -35,7 +35,7 @@ export class Tunnel {
     options: { heartbeatMs?: number; idleTimeoutMs?: number } = {},
   ) {
     this.heartbeatMs = options.heartbeatMs ?? 25_000;
-    this.idleTimeoutMs = options.idleTimeoutMs ?? 75_000;
+    this.idleTimeoutMs = options.idleTimeoutMs ?? 90_000;
   }
 
   start(): void {
@@ -49,6 +49,7 @@ export class Tunnel {
     this.stopped = true;
     clearTimeout(this.retry);
     clearInterval(this.heartbeat);
+    this.heartbeat = undefined;
     this.socket?.terminate();
   }
 
@@ -85,13 +86,29 @@ export class Tunnel {
     const proxy = new LocalProxy(send, () => socket.bufferedAmount, this.handlers.isPortAllowed);
     let route: UiRoute | undefined;
     let lastActivity = Date.now();
+    let connectedAt: number | undefined;
+    let localHeartbeat: NodeJS.Timeout | undefined;
+    let timedOut = false;
     socket.on("open", () => {
+      if (this.stopped || this.socket !== socket) {
+        socket.terminate();
+        return;
+      }
       lastActivity = Date.now();
       send({ type: "hello", hostId: this.config.hostId, version: this.config.version, host: this.handlers.info() });
-      this.heartbeat = setInterval(() => {
-        if (Date.now() - lastActivity > this.idleTimeoutMs) socket.terminate();
-        else socket.ping();
+      localHeartbeat = setInterval(() => {
+        if (this.stopped || this.socket !== socket) {
+          clearInterval(localHeartbeat);
+          return;
+        }
+        if (Date.now() - lastActivity > this.idleTimeoutMs) {
+          timedOut = true;
+          socket.terminate();
+        } else {
+          try { socket.ping(); } catch { socket.terminate(); }
+        }
       }, this.heartbeatMs);
+      this.heartbeat = localHeartbeat;
     });
     socket.on("pong", () => { lastActivity = Date.now(); });
     socket.on("ping", () => { lastActivity = Date.now(); });
@@ -111,6 +128,7 @@ export class Tunnel {
               return;
             }
             route = { publicUrl, relayHost: frame.relayHost, uiMountBase: frame.uiMountBase };
+            connectedAt = Date.now();
             this.attempts = 0;
             this.handlers.state("online");
             this.logger?.info("Relay tunnel online");
@@ -132,17 +150,24 @@ export class Tunnel {
         this.logger?.warn("Invalid tunnel frame");
       }
     });
-    socket.on("error", () => { this.logger?.warn("Relay tunnel connection failed"); });
-    socket.once("close", () => {
+    socket.on("error", err => {
+      const detail = err?.message ? ` (${err.message})` : "";
+      this.logger?.warn(`Relay tunnel connection failed${detail}`);
+    });
+    socket.once("close", (code, reasonBuf) => {
+      clearInterval(localHeartbeat);
       proxy.disconnect();
       if (this.socket !== socket) return;
       this.socket = undefined;
-      clearInterval(this.heartbeat);
+      if (this.heartbeat === localHeartbeat) this.heartbeat = undefined;
       this.handlers.disconnect();
       this.handlers.state("offline");
       if (this.stopped) return;
-      const base = Math.min(60_000, 1_000 * 2 ** Math.min(this.attempts++, 6));
-      const wait = Math.max(1_000, Math.min(60_000, base * (0.8 + Math.random() * 0.4)));
+      const base = Math.min(30_000, 1_000 * 2 ** Math.min(this.attempts++, 5));
+      const wait = Math.max(1_000, Math.min(30_000, base * (0.8 + Math.random() * 0.4)));
+      const uptime = connectedAt !== undefined ? `${Math.round((Date.now() - connectedAt) / 1000)}s` : "never";
+      const reason = timedOut ? "idle-timeout" : (reasonBuf?.toString("utf8") || "closed");
+      this.logger?.warn(`Relay tunnel disconnected (code=${code}, reason=${reason}, uptime=${uptime}, retryIn=${Math.round(wait)}ms)`);
       this.retry = setTimeout(() => this.connect(), wait);
     });
   }

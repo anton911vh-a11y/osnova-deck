@@ -121,7 +121,7 @@ internal class TasksViewModel(
                     mutable.update { it.copy(connectionError = "${e.russian()} · переподключение…") }
                 }
                 delay(backoff)
-                backoff = (backoff * 2).coerceAtMost(60_000)
+                backoff = (backoff * 2).coerceAtMost(10_000)
             }
         }
     }

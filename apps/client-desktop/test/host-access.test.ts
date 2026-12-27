@@ -65,7 +65,7 @@ beforeEach(() => {
     id: "h1",
     name: "Work Mac",
     platform: "darwin",
-    version: "0.0.42",
+    version: "0.0.43",
     online: true,
     pairedAt: "2026-12-27T00:00:00Z",
     agents: [],

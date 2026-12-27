@@ -61,9 +61,9 @@ interface HostPairingSession {
 const MAX_HOST_PAIRING_SESSIONS = 200;
 const HOST_CONNECT_TTL_MS = 600_000;
 const VERSION = "1.0.0";
-const APP_VERSION = process.env.APP_VERSION || "0.0.42";
+const APP_VERSION = process.env.APP_VERSION || "0.0.43";
 const parsedVersionCode = Number(process.env.APP_VERSION_CODE);
-const APP_VERSION_CODE = Number.isSafeInteger(parsedVersionCode) && parsedVersionCode > 0 ? parsedVersionCode : 42;
+const APP_VERSION_CODE = Number.isSafeInteger(parsedVersionCode) && parsedVersionCode > 0 ? parsedVersionCode : 43;
 const GITHUB_REPO = "anton911vh-a11y/osnova-deck";
 const DEFAULT_TRUSTED_PROXIES = ["127.0.0.1", "::1"];
 const PAIR_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -1610,7 +1610,7 @@ export async function createRelayServer(options: RelayOptions) {
             });
           }, frame => {
             if (tunnels.get(host.id) === tunnel) hostEvent(host.id, frame);
-          }, () => {
+          }, info => {
             if (tunnels.get(host.id) === tunnel) {
               tunnels.delete(host.id);
               try {
@@ -1621,7 +1621,8 @@ export async function createRelayServer(options: RelayOptions) {
               } catch {
                 log(`Host ${host.id} last-seen update failed`, true);
               }
-              log(`Host ${host.id} disconnected`);
+              const why = info.timedOut ? "heartbeat-timeout" : (info.reason || "closed");
+              log(`Host ${host.id} disconnected (code=${info.code}, reason=${why}, uptime=${Math.round(info.uptimeMs / 1000)}s)`);
             }
             for (const [key, route] of uiRoutes) if (route.tunnel === tunnel) uiRoutes.delete(key);
             for (const [key, ticket] of tickets) if (ticket.tunnel === tunnel) tickets.delete(key);

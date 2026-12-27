@@ -3,6 +3,7 @@ package com.osnovadeck.app
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.*
 
@@ -84,6 +85,8 @@ internal class ChatsViewModel(
     private var preferred: ChatAgentKey? = null
     private val preferenceWrites = MutableStateFlow<ChatAgentKey?>(null)
     private val target = MutableStateFlow<ChatAgentKey?>(null)
+    private val retryWake = Channel<Unit>(Channel.CONFLATED)
+    private var lastSelectedHostOnline = false
     private var link: Link? = null
     private var pendingNav: NotificationTarget? = null
     private val knownModels = mutableMapOf<ChatAgentKey, List<Choice>>()
@@ -124,8 +127,18 @@ internal class ChatsViewModel(
         val selection = preferred?.takeIf { key -> agents.any { it.key == key } }
             ?: agents.firstOrNull { it.key == target.value }?.key
             ?: (agents.firstOrNull { it.host.online } ?: agents.firstOrNull())?.key
+        val prevTarget = target.value
         if (preferred == null && selection != null) select(selection)
         else switchTo(selection)
+        val selectedHostOnline = selection?.let { key -> hosts.firstOrNull { it.id == key.hostId }?.online == true } ?: false
+        if (prevTarget == selection && selectedHostOnline && !lastSelectedHostOnline && !mutable.value.online) {
+            retryNow()
+        }
+        lastSelectedHostOnline = selectedHostOnline
+    }
+
+    private fun retryNow() {
+        retryWake.trySend(Unit)
     }
 
     fun select(key: ChatAgentKey) {
@@ -204,8 +217,8 @@ internal class ChatsViewModel(
             } finally {
                 peer?.close()
             }
-            delay(delayMs)
-            delayMs = (delayMs * 2).coerceAtMost(30_000L)
+            val wokeEarly = withTimeoutOrNull(delayMs) { retryWake.receive() } != null
+            delayMs = if (wokeEarly) 1_000L else (delayMs * 2).coerceAtMost(10_000L)
         }
     }
 
@@ -246,8 +259,12 @@ internal class ChatsViewModel(
     }
 
     fun onAppResumed() {
-        val active = link ?: return
-        if (!mutable.value.online) return
+        val active = link
+        if (active == null || !mutable.value.online) {
+            directory.refresh()
+            retryNow()
+            return
+        }
         active.scope.launch { syncPermissions(active) }
     }
 
@@ -338,7 +355,9 @@ internal class ChatsViewModel(
 
     fun refresh() {
         directory.refresh()
-        link?.let(::loadCurrent)
+        val active = link
+        if (active != null && mutable.value.online) loadCurrent(active)
+        else retryNow()
     }
 
     fun open(chat: ChatSummary) {

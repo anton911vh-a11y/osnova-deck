@@ -45,7 +45,7 @@ use crate::room_space::RoomSpace;
 use crate::tools::{browse_workspaces, git_summary, read_host_logs, validate_workspace_roots};
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(25);
-const IDLE_TIMEOUT: Duration = Duration::from_secs(75);
+const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
 #[derive(Parser)]

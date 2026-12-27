@@ -112,7 +112,8 @@ internal fun relayOrigin(input: String): String {
 
 internal class Relay(private val context: Context) {
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
-        .callTimeout(30, TimeUnit.SECONDS).pingInterval(25, TimeUnit.SECONDS).build()
+        .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS).pingInterval(20, TimeUnit.SECONDS).build()
     private val publicHttp = OkHttpClient.Builder().followRedirects(true).followSslRedirects(true)
         .callTimeout(120, TimeUnit.SECONDS).build()
     private val pinnedClients = ConcurrentHashMap<String, OkHttpClient>()
@@ -202,8 +203,10 @@ internal class Relay(private val context: Context) {
         return OkHttpClient.Builder()
             .followRedirects(false)
             .followSslRedirects(false)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(30, TimeUnit.SECONDS)
-            .pingInterval(25, TimeUnit.SECONDS)
+            .pingInterval(20, TimeUnit.SECONDS)
             .sslSocketFactory(ssl.socketFactory, trustManager)
             .hostnameVerifier { _, sslSession ->
                 val leaf = sslSession.peerCertificates.firstOrNull() as? X509Certificate ?: return@hostnameVerifier false
