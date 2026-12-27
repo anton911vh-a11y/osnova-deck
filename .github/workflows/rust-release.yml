@@ -103,4 +103,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
+          TITLE="OSnova-deck $TAG"
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "$TITLE" --generate-notes --latest || true
+          fi
           gh release upload "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --clobber

@@ -253,13 +253,17 @@ function rpc(method, params = {}) {
 }
 
 function connectWs() {
-  if (S.ws) { S.ws.close(); S.ws = null; }
+  if (S.wsReconnectTimer) { clearTimeout(S.wsReconnectTimer); S.wsReconnectTimer = null; }
+  if (S.ws) { const old = S.ws; S.ws = null; try { old.close(); } catch {} }
   if (!S.hostId || !S.agentId) return render();
+  const hostId = S.hostId;
+  const agentId = S.agentId;
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(proto + '//' + location.host + '/v1/acp/' + encodeURIComponent(S.hostId) + '/' + encodeURIComponent(S.agentId));
+  const ws = new WebSocket(proto + '//' + location.host + '/v1/acp/' + encodeURIComponent(hostId) + '/' + encodeURIComponent(agentId));
   S.ws = ws;
   ws.onopen = async () => {
     if (S.ws !== ws) return;
+    S.wsAttempts = 0;
     try {
       await rpc('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'osnova-deck-pwa', version: '1.0' } });
       if (S.ws !== ws) return;
@@ -316,15 +320,25 @@ function connectWs() {
       if (rid) { S.approvals = S.approvals.filter(x => x.id !== rid); render(); }
     }
   };
-  ws.onclose = () => {
+  ws.onclose = ev => {
     if (S.ws !== ws) return;
     S.ws = null;
     render();
+    if (ev && ev.code === 1008) return;
+    if (S.hostId === hostId && S.agentId === agentId) {
+      const delay = Math.min(10000, 1500 * Math.pow(2, Math.min(3, S.wsAttempts || 0)));
+      S.wsAttempts = (S.wsAttempts || 0) + 1;
+      S.wsReconnectTimer = setTimeout(() => {
+        S.wsReconnectTimer = null;
+        if (!S.ws && S.hostId === hostId && S.agentId === agentId) connectWs();
+      }, delay);
+    }
   };
 }
 
 function disconnectRoomWs() {
-  if (S.roomWs) { try { S.roomWs.close(); } catch {} S.roomWs = null; }
+  if (S.roomWsReconnectTimer) { clearTimeout(S.roomWsReconnectTimer); S.roomWsReconnectTimer = null; }
+  if (S.roomWs) { const old = S.roomWs; S.roomWs = null; try { old.close(); } catch {} }
 }
 
 function connectRoomWs(roomId) {
@@ -333,6 +347,9 @@ function connectRoomWs(roomId) {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const ws = new WebSocket(proto + '//' + location.host + '/v1/rooms/' + encodeURIComponent(roomId) + '/stream');
   S.roomWs = ws;
+  ws.onopen = () => {
+    if (S.roomWs === ws) S.roomWsAttempts = 0;
+  };
   ws.onmessage = ev => {
     try {
       const m = JSON.parse(ev.data);
@@ -341,7 +358,19 @@ function connectRoomWs(roomId) {
       }
     } catch {}
   };
-  ws.onclose = () => { if (S.roomWs === ws) S.roomWs = null; };
+  ws.onclose = ev => {
+    if (S.roomWs !== ws) return;
+    S.roomWs = null;
+    if (ev && ev.code === 1008) return;
+    if (S.activeRoom && S.activeRoom.id === roomId) {
+      const delay = Math.min(15000, 1500 * Math.pow(2, Math.min(3, S.roomWsAttempts || 0)));
+      S.roomWsAttempts = (S.roomWsAttempts || 0) + 1;
+      S.roomWsReconnectTimer = setTimeout(() => {
+        S.roomWsReconnectTimer = null;
+        if (!S.roomWs && S.activeRoom && S.activeRoom.id === roomId) connectRoomWs(roomId);
+      }, delay);
+    }
+  };
 }
 
 async function loadRoomsList() {

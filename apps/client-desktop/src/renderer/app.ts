@@ -861,6 +861,18 @@ function bindEvents(): void {
       Rooms.onRoomEvent(event.roomId);
     }
   });
+
+  const wakeOnResume = () => {
+    if (!S.auth?.authenticated) return;
+    void Hosts.loadHosts(false);
+    if (S.view === "chat" && S.chatHostId && S.chatAgentId && (S.acpState === "closed" || S.acpState === "error")) {
+      void Chat.reconnectChat();
+    }
+  };
+  window.addEventListener("online", wakeOnResume);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") wakeOnResume();
+  });
 }
 
 async function init(): Promise<void> {

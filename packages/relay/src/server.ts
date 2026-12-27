@@ -1564,7 +1564,28 @@ export async function createRelayServer(options: RelayOptions) {
         ws.on("error", () => ws.terminate());
         if (sessionId) {
           appSockets.set(ws, sessionId);
-          ws.once("close", () => appSockets.delete(ws));
+          let lastActivity = Date.now();
+          const touch = () => { lastActivity = Date.now(); };
+          ws.on("pong", touch);
+          ws.on("ping", touch);
+          ws.on("message", touch);
+          const pingTimer = setInterval(() => {
+            if (ws.readyState !== WebSocket.OPEN) {
+              clearInterval(pingTimer);
+              return;
+            }
+            if (Date.now() - lastActivity > 90_000) {
+              clearInterval(pingTimer);
+              ws.terminate();
+              return;
+            }
+            try { ws.ping(); } catch { ws.terminate(); }
+          }, 25_000);
+          pingTimer.unref();
+          ws.once("close", () => {
+            clearInterval(pingTimer);
+            appSockets.delete(ws);
+          });
         }
         if (hostBinding) {
           hostSockets.set(ws, hostBinding);

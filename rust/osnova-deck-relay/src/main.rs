@@ -1614,7 +1614,7 @@ async fn tunnel_ws(
 async fn handle_tunnel(state: Arc<AppState>, host_id: String, socket: WebSocket) {
     let (mut write, mut read) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    state.tunnels.lock().unwrap().insert(host_id.clone(), tx.clone());
+    let mut registered = false;
 
     let public_url = state.public_url.clone();
     let relay_host = public_url
@@ -1652,6 +1652,10 @@ async fn handle_tunnel(state: Arc<AppState>, host_id: String, socket: WebSocket)
                     let Ok(frame) = serde_json::from_str::<Value>(&text) else { continue; };
                     match frame.get("type").and_then(Value::as_str).unwrap_or("") {
                         "hello" => {
+                            if !registered {
+                                registered = true;
+                                state.tunnels.lock().unwrap().insert(host_id.clone(), tx.clone());
+                            }
                             let hello_ok = json!({
                                 "type": "hello-ok",
                                 "publicUrl": public_url,
