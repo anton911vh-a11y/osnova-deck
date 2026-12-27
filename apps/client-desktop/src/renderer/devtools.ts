@@ -475,7 +475,7 @@ export function gitModalHtml(): string {
               <button class="btn tiny danger" type="button" data-action="git-cp-rollback" data-oid="${esc(cp.oid)}" ${m.busy ? "disabled" : ""}>Откатить</button>
             </div>
           </div>`).join("")
-      : '<div class="muted small" style="padding:10px 2px">Снимков пока нет. Скрытые чекпоинты сохраняют всё дерево файлов в <code>refs/agentdeck/checkpoints/*</code>, не трогая ваш <code>git status</code> и индекс.</div>';
+      : '<div class="muted small" style="padding:10px 2px">Снимков пока нет. Скрытые чекпоинты сохраняют всё дерево файлов в <code>refs/osnova-deck/checkpoints/*</code>, не трогая ваш <code>git status</code> и индекс.</div>';
 
     const diffHtml = m.diff
       ? `<div class="card" style="margin-top:12px;padding:12px">

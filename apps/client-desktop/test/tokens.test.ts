@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 
-Object.defineProperty(globalThis, "window", { configurable: true, value: { agentdeck: {} } });
+Object.defineProperty(globalThis, "window", { configurable: true, value: { osnovaDeck: {} } });
 const {
   classifyTask, contextUsage, estimateTokens, installableCandidates, recommendRun, renderChatTokenEstimate, renderTokenEstimate,
   resolveContextWindow,

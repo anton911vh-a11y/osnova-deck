@@ -1,4 +1,4 @@
-import type { AgentConfig, AgentInfo, AgentStatus } from "@agentdeck/protocol";
+import type { AgentConfig, AgentInfo, AgentStatus } from "@osnova-deck/protocol";
 import { homedir } from "node:os";
 import { join, win32 } from "node:path";
 import { antigravityAcpArgs, discoverAntigravity, supportsRemoteControl } from "./antigravityAgent.ts";

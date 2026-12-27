@@ -18,7 +18,7 @@ const gradleCodeMatch = /versionCode\s*=\s*(\d+)/.exec(gradleText);
 const versionCode = gradleCodeMatch ? Number(gradleCodeMatch[1]) : 7;
 
 const hostDist = join(root, "apps", "host-agent", "dist", "host-agent.mjs");
-const hostBin = join(root, "apps", "host-agent", "bin", "agentdeck-host.mjs");
+const hostBin = join(root, "apps", "host-agent", "bin", "osnova-deck-host.mjs");
 const wsDir = join(root, "node_modules", "ws");
 const winInstallerSrc = join(root, "scripts", "install-windows.ps1");
 const linuxInstallerSrc = join(root, "scripts", "install-linux.sh");
@@ -27,7 +27,7 @@ if (!existsSync(hostDist)) throw new Error(`Missing built host-agent at ${hostDi
 if (!existsSync(wsDir)) throw new Error(`Missing node_modules/ws at ${wsDir}.`);
 if (!existsSync(linuxInstallerSrc)) throw new Error(`Missing Linux installer at ${linuxInstallerSrc}.`);
 
-const stage = mkdtempSync(join(tmpdir(), "agentdeck-host-bundles-"));
+const stage = mkdtempSync(join(tmpdir(), "osnova-deck-host-bundles-"));
 try {
   const winStage = join(stage, "win");
   const linuxStage = join(stage, "linux");
@@ -36,10 +36,10 @@ try {
     mkdirSync(join(dir, "bin"), { recursive: true });
     mkdirSync(join(dir, "node_modules"), { recursive: true });
     copyFileSync(hostDist, join(dir, "dist", "host-agent.mjs"));
-    copyFileSync(hostBin, join(dir, "bin", "agentdeck-host.mjs"));
+    copyFileSync(hostBin, join(dir, "bin", "osnova-deck-host.mjs"));
     writeFileSync(
       join(dir, "package.json"),
-      JSON.stringify({ name: "agentdeck-host", version: appVersion, private: true, type: "module" }, null, 2) + "\n",
+      JSON.stringify({ name: "osnova-deck-host", version: appVersion, private: true, type: "module" }, null, 2) + "\n",
     );
     cpSync(wsDir, join(dir, "node_modules", "ws"), { recursive: true });
   }
@@ -47,13 +47,13 @@ try {
   copyFileSync(winInstallerSrc, join(winStage, "install-windows.ps1"));
   copyFileSync(linuxInstallerSrc, join(linuxStage, "install-linux.sh"));
   chmodSync(join(linuxStage, "install-linux.sh"), 0o755);
-  chmodSync(join(linuxStage, "bin", "agentdeck-host.mjs"), 0o755);
+  chmodSync(join(linuxStage, "bin", "osnova-deck-host.mjs"), 0o755);
 
-  const zipOut = join(distDir, "agentdeck-host-windows.zip");
+  const zipOut = join(distDir, "osnova-deck-host-windows.zip");
   rmSync(zipOut, { force: true });
   execFileSync("zip", ["-rq", zipOut, "."], { cwd: winStage });
 
-  const tgzOut = join(distDir, "agentdeck-host-linux.tar.gz");
+  const tgzOut = join(distDir, "osnova-deck-host-linux.tar.gz");
   rmSync(tgzOut, { force: true });
   execFileSync("tar", ["-czf", tgzOut, "."], { cwd: linuxStage });
 
@@ -64,7 +64,7 @@ try {
   chmodSync(linuxInstallerOut, 0o755);
 
   const sha256File = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
-  const apkPath = join(distDir, "agentdeck.apk");
+  const apkPath = join(distDir, "osnova-deck.apk");
   const hasApk = existsSync(apkPath);
 
   const manifest = {
@@ -72,16 +72,16 @@ try {
     channel: "stable",
     versionCode,
     tag: `v${appVersion}`,
-    githubRepo: "anton911vh-a11y/agentdeck",
-    apkUrl: "/download/agentdeck.apk",
+    githubRepo: "anton911vh-a11y/osnova-deck",
+    apkUrl: "/download/osnova-deck.apk",
     apkSize: hasApk ? statSync(apkPath).size : null,
     apkSha256: hasApk ? sha256File(apkPath) : null,
     windowsInstallerUrl: "/download/install-windows.ps1",
-    windowsBundleUrl: "/download/agentdeck-host-windows.zip",
+    windowsBundleUrl: "/download/osnova-deck-host-windows.zip",
     windowsBundleSize: statSync(zipOut).size,
     windowsBundleSha256: sha256File(zipOut),
     linuxInstallerUrl: "/download/install-linux.sh",
-    linuxBundleUrl: "/download/agentdeck-host-linux.tar.gz",
+    linuxBundleUrl: "/download/osnova-deck-host-linux.tar.gz",
     linuxBundleSize: statSync(tgzOut).size,
     linuxBundleSha256: sha256File(tgzOut),
     builtAt: new Date().toISOString(),

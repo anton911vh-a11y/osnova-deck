@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import type { AgentQuotaInfo, UsageLimitWindow } from "@agentdeck/protocol";
+import type { AgentQuotaInfo, UsageLimitWindow } from "@osnova-deck/protocol";
 import { createDecipheriv, pbkdf2Sync } from "node:crypto";
 import { access, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";

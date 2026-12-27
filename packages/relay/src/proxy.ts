@@ -17,7 +17,7 @@ export function proxyHeaders(req: IncomingMessage, authority: string, port: numb
   const excluded = hopHeaders(req.headers.connection);
   for (const [name, value] of Object.entries(req.headers)) {
     if (value === undefined || name === "authorization" || name === "forwarded" ||
-        name.startsWith("x-forwarded-") || name.startsWith("x-agentdeck-")) continue;
+        name.startsWith("x-forwarded-") || name.startsWith("x-osnova-deck-")) continue;
     const handshake = upgrade && (name === "connection" || name === "upgrade" || name.startsWith("sec-websocket-"));
     if (!handshake && excluded.has(name)) continue;
     headers[name] = Array.isArray(value) ? value.join(", ") : value;
@@ -28,7 +28,7 @@ export function proxyHeaders(req: IncomingMessage, authority: string, port: numb
     if (!headers.cookie) delete headers.cookie;
   }
   headers.host = authority;
-  headers["x-agentdeck-port"] = String(port);
+  headers["x-osnova-deck-port"] = String(port);
   if (!upgrade && req.headers["transfer-encoding"] !== undefined) {
     headers["transfer-encoding"] = "chunked";
   }
@@ -38,7 +38,7 @@ export function proxyHeaders(req: IncomingMessage, authority: string, port: numb
 function rewriteCookies(value: string | string[] | undefined, mount: string, secure: boolean) {
   return (Array.isArray(value) ? value : value === undefined ? [] : [value]).flatMap(line => {
     const [pair, ...attributes] = line.split(";").map(part => part.trim());
-    if (!pair.includes("=") || /^ad_sess\s*=/i.test(pair)) return [];
+    if (!pair.includes("=") || /^od_sess\s*=/i.test(pair)) return [];
     const retained = attributes.filter(part => !/^(?:path|domain)\s*=/i.test(part));
     retained.push("Path=" + mount);
     if (secure && !retained.some(part => part.toLowerCase() === "secure")) retained.push("Secure");

@@ -31,8 +31,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 RELAY_URL="${RELAY%/}"
-FALLBACK_BUNDLE_URL="https://github.com/anton911vh-a11y/agentdeck/releases/latest/download/agentdeck-host-linux.tar.gz"
-FALLBACK_VERSION_URL="https://github.com/anton911vh-a11y/agentdeck/releases/latest/download/version.json"
+FALLBACK_BUNDLE_URL="https://github.com/anton911vh-a11y/osnova-deck/releases/latest/download/osnova-deck-host-linux.tar.gz"
+FALLBACK_VERSION_URL="https://github.com/anton911vh-a11y/osnova-deck/releases/latest/download/version.json"
 
 SUDO=""
 if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
@@ -93,7 +93,7 @@ if [[ "$MAJOR" -lt 22 ]]; then
   fi
   NODE_VER="v22.14.0"
   NODE_TAR="node-${NODE_VER}-linux-${NODE_ARCH}.tar.xz"
-  NODE_TMP_DIR="$(mktemp -d /tmp/agentdeck-node.XXXXXX)"
+  NODE_TMP_DIR="$(mktemp -d /tmp/osnova-deck-node.XXXXXX)"
   echo "Downloading verified Node.js ${NODE_VER} (${NODE_ARCH}) from nodejs.org..."
   curl -fsSL --connect-timeout 20 --max-time 120 "https://nodejs.org/dist/${NODE_VER}/SHASUMS256.txt" -o "$NODE_TMP_DIR/SHASUMS256.txt"
   curl -fsSL --connect-timeout 20 --max-time 300 "https://nodejs.org/dist/${NODE_VER}/${NODE_TAR}" -o "$NODE_TMP_DIR/${NODE_TAR}"
@@ -125,46 +125,46 @@ if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/../apps/host-agent/package.json" ]]; t
     echo "Installing npm dependencies..."
     npm install
   fi
-  echo "Building AgentDeck host-agent..."
-  npm run build -w @agentdeck/host-agent
+  echo "Building OSnova-deck host-agent..."
+  npm run build -w @osnova-deck/host-agent
   INSTALL_DIR="$REPO_ROOT"
-  ENTRYPOINT="$REPO_ROOT/apps/host-agent/bin/agentdeck-host.mjs"
+  ENTRYPOINT="$REPO_ROOT/apps/host-agent/bin/osnova-deck-host.mjs"
 else
   if [[ "${EUID:-$(id -u)}" -eq 0 && "$TARGET_USER" == "root" ]]; then
-    INSTALL_DIR="/opt/agentdeck-host"
+    INSTALL_DIR="/opt/osnova-deck-host"
   elif [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
-    INSTALL_DIR="/opt/agentdeck-host"
+    INSTALL_DIR="/opt/osnova-deck-host"
   else
-    INSTALL_DIR="${XDG_DATA_HOME:-$TARGET_HOME/.local/share}/agentdeck/host"
+    INSTALL_DIR="${XDG_DATA_HOME:-$TARGET_HOME/.local/share}/osnova-deck/host"
   fi
   mkdir -p "$INSTALL_DIR"
 
   # Stop running service cleanly if upgrading in place
-  systemctl --user stop agentdeck-host.service >/dev/null 2>&1 || true
-  if systemctl is-active --quiet agentdeck-host.service >/dev/null 2>&1; then
-    $SUDO systemctl stop agentdeck-host.service >/dev/null 2>&1 || true
+  systemctl --user stop osnova-deck-host.service >/dev/null 2>&1 || true
+  if systemctl is-active --quiet osnova-deck-host.service >/dev/null 2>&1; then
+    $SUDO systemctl stop osnova-deck-host.service >/dev/null 2>&1 || true
   fi
 
-  if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/bin/agentdeck-host.mjs" && -f "$SCRIPT_DIR/dist/host-agent.mjs" ]]; then
+  if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/bin/osnova-deck-host.mjs" && -f "$SCRIPT_DIR/dist/host-agent.mjs" ]]; then
     if [[ "$SCRIPT_DIR" != "$INSTALL_DIR" ]]; then
-      echo "Copying standalone AgentDeck Host to $INSTALL_DIR..."
+      echo "Copying standalone OSnova-deck Host to $INSTALL_DIR..."
       cp -a "$SCRIPT_DIR/." "$INSTALL_DIR/"
     fi
   else
-    TMP_TGZ="$(mktemp /tmp/agentdeck-host-linux.XXXXXX.tar.gz)"
-    TMP_VER="$(mktemp /tmp/agentdeck-version.XXXXXX.json)"
+    TMP_TGZ="$(mktemp /tmp/osnova-deck-host-linux.XXXXXX.tar.gz)"
+    TMP_VER="$(mktemp /tmp/osnova-deck-version.XXXXXX.json)"
     trap 'rm -f "$TMP_TGZ" "$TMP_VER"' EXIT
     VERSION_URL=""
     if [[ -n "$BUNDLE_URL" ]]; then
       PRIMARY_URL="$BUNDLE_URL"
     elif [[ -n "$RELAY_URL" ]]; then
-      PRIMARY_URL="$RELAY_URL/download/agentdeck-host-linux.tar.gz"
+      PRIMARY_URL="$RELAY_URL/download/osnova-deck-host-linux.tar.gz"
       VERSION_URL="$RELAY_URL/download/version.json"
     else
       PRIMARY_URL="$FALLBACK_BUNDLE_URL"
       VERSION_URL="$FALLBACK_VERSION_URL"
     fi
-    echo "Downloading AgentDeck Host from $PRIMARY_URL..."
+    echo "Downloading OSnova-deck Host from $PRIMARY_URL..."
     if ! curl -fsSL --connect-timeout 20 --max-time 90 "$PRIMARY_URL" -o "$TMP_TGZ"; then
       echo "Primary download failed, trying GitHub Releases..."
       curl -fsSL --connect-timeout 20 --max-time 90 "$FALLBACK_BUNDLE_URL" -o "$TMP_TGZ"
@@ -177,19 +177,19 @@ else
         verify_sha256 "$BUNDLE_SHA" "$TMP_TGZ"
       fi
     fi
-    echo "Extracting AgentDeck Host to $INSTALL_DIR..."
+    echo "Extracting OSnova-deck Host to $INSTALL_DIR..."
     tar -xzf "$TMP_TGZ" -C "$INSTALL_DIR"
   fi
 
   cd "$INSTALL_DIR"
-  ENTRYPOINT="$INSTALL_DIR/bin/agentdeck-host.mjs"
+  ENTRYPOINT="$INSTALL_DIR/bin/osnova-deck-host.mjs"
   if [[ ! -f "$ENTRYPOINT" ]]; then
     echo "Installer package is incomplete: missing $ENTRYPOINT" >&2
     exit 1
   fi
 fi
 
-AGENT_HOME="${AGENTDECK_HOME:-$TARGET_HOME/.agentdeck}"
+AGENT_HOME="${OSNOVA_DECK_HOME:-$TARGET_HOME/.osnova-deck}"
 CONFIG_FILE="$AGENT_HOME/config.json"
 
 if [[ -n "$CODE" ]]; then
@@ -198,7 +198,7 @@ if [[ -n "$CODE" ]]; then
     exit 1
   fi
   echo "Pairing Linux host '$NAME' with $RELAY_URL..."
-  HOME="$TARGET_HOME" AGENTDECK_HOME="$AGENT_HOME" node "$ENTRYPOINT" pair "$CODE" --relay "$RELAY_URL" --name "$NAME"
+  HOME="$TARGET_HOME" OSNOVA_DECK_HOME="$AGENT_HOME" node "$ENTRYPOINT" pair "$CODE" --relay "$RELAY_URL" --name "$NAME"
 elif [[ ! -f "$CONFIG_FILE" ]]; then
   echo "Pairing code and Relay URL are required for initial setup. Run with --code <CODE> --relay https://your-relay.example:8444" >&2
   exit 1
@@ -214,11 +214,11 @@ fi
 install_system_unit() {
   local node_bin unit_path
   node_bin="$(command -v node)"
-  unit_path="/etc/systemd/system/agentdeck-host.service"
+  unit_path="/etc/systemd/system/osnova-deck-host.service"
   echo "Installing system systemd service ($unit_path) for user $TARGET_USER..."
   $SUDO tee "$unit_path" >/dev/null <<EOF
 [Unit]
-Description=AgentDeck host daemon
+Description=OSnova-deck host daemon
 After=network-online.target
 Wants=network-online.target
 
@@ -227,7 +227,7 @@ Type=simple
 User=$TARGET_USER
 WorkingDirectory=$INSTALL_DIR
 Environment="HOME=$TARGET_HOME"
-Environment="AGENTDECK_HOME=$AGENT_HOME"
+Environment="OSNOVA_DECK_HOME=$AGENT_HOME"
 Environment="PATH=$PATH"
 ExecStart=$node_bin $ENTRYPOINT run
 Restart=on-failure
@@ -240,12 +240,12 @@ PrivateTmp=yes
 WantedBy=multi-user.target
 EOF
   $SUDO systemctl daemon-reload
-  $SUDO systemctl enable --now agentdeck-host.service
+  $SUDO systemctl enable --now osnova-deck-host.service
 }
 
 if [[ "$FORCE_SYSTEM" -eq 0 && "${EUID:-$(id -u)}" -ne 0 ]] && systemctl --user status >/dev/null 2>&1; then
-  echo "Installing user systemd service (agentdeck-host.service)..."
-  HOME="$TARGET_HOME" AGENTDECK_HOME="$AGENT_HOME" node "$ENTRYPOINT" install-service --start
+  echo "Installing user systemd service (osnova-deck-host.service)..."
+  HOME="$TARGET_HOME" OSNOVA_DECK_HOME="$AGENT_HOME" node "$ENTRYPOINT" install-service --start
   if command -v loginctl >/dev/null 2>&1; then
     loginctl enable-linger "$TARGET_USER" >/dev/null 2>&1 || true
   fi
@@ -254,5 +254,5 @@ else
 fi
 
 echo ""
-echo "AgentDeck Host is installed and running on Linux!"
-echo "Status check: AGENTDECK_HOME=\"$AGENT_HOME\" node \"$ENTRYPOINT\" status"
+echo "OSnova-deck Host is installed and running on Linux!"
+echo "Status check: OSNOVA_DECK_HOME=\"$AGENT_HOME\" node \"$ENTRYPOINT\" status"

@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { Logger } from "@agentdeck/acp-bridge";
+import type { Logger } from "@osnova-deck/acp-bridge";
 
 export function createLogger(home: string, secrets: string[] = []): Logger {
   const dir = join(home, "logs");

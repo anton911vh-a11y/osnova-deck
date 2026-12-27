@@ -26,7 +26,7 @@ const decisions = new Map();
 for await (const line of lines) {
   const { id, method, params, result } = JSON.parse(line);
   if (method === "initialize") {
-    if (params.clientInfo.name !== "AgentDeck" || typeof params.capabilities.experimentalApi !== "boolean" ||
+    if (params.clientInfo.name !== "OSnova-deck" || typeof params.capabilities.experimentalApi !== "boolean" ||
         params.capabilities.requestAttestation !== false) process.exit(2);
     reply(id, {});
     continue;

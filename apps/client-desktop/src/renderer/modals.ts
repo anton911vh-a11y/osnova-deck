@@ -1,8 +1,17 @@
+import { qrSvg } from "@osnova-deck/protocol/qr";
 import { esc, fmtDateTime, S } from "./state.ts";
 import { gitModalHtml, guestModalHtml, handoffModalHtml, portsModalHtml } from "./devtools.ts";
 import {
   createRoomModalHtml, roomInviteModalHtml, roomKnowledgeModalHtml, roomRenameModalHtml, roomTaskModalHtml, roomTeamModalHtml,
 } from "./rooms.ts";
+
+function safeQr(payload: string, label: string): string {
+  try {
+    return qrSvg(payload, { margin: 4, dark: "#0f172a", light: "#ffffff", label });
+  } catch {
+    return "";
+  }
+}
 
 function pairingCommand(tab: string): { hint: string; value: string } {
   const modal = S.pairingModal;
@@ -18,18 +27,18 @@ function pairingCommand(tab: string): { hint: string; value: string } {
   if (tab === "windows") {
     return {
       hint: "Выполните команду в PowerShell на Windows (права администратора не нужны):",
-      value: `irm ${origin}/download/install-windows.ps1 -OutFile $env:TEMP\\install-agentdeck.ps1; powershell -ExecutionPolicy Bypass -File $env:TEMP\\install-agentdeck.ps1 -Code ${code} -Relay ${origin}`,
+      value: `irm ${origin}/download/install-windows.ps1 -OutFile $env:TEMP\\install-osnova-deck.ps1; powershell -ExecutionPolicy Bypass -File $env:TEMP\\install-osnova-deck.ps1 -Code ${code} -Relay ${origin}`,
     };
   }
   if (tab === "macoscli") {
     return {
       hint: "Если нужен CLI-режим на macOS из репозитория:",
-      value: modal.hostCommandHint || `agentdeck-host pair ${code} --relay ${origin}`,
+      value: modal.hostCommandHint || `osnova-deck-host pair ${code} --relay ${origin}`,
     };
   }
-  const deepLink = `agentdeck://pair?relay=${encodeURIComponent(origin)}&code=${encodeURIComponent(code)}`;
+  const deepLink = `osnova-deck://pair?relay=${encodeURIComponent(origin)}&code=${encodeURIComponent(code)}`;
   return {
-    hint: "Скачайте AgentDeck Host для macOS, Windows или Linux из GitHub Releases. Введите код в окне привязки или откройте ссылку ниже — приложение подставит Relay и код автоматически.",
+    hint: "Скачайте OSnova-deck Host для macOS, Windows или Linux из GitHub Releases. Введите код в окне привязки или откройте ссылку ниже — приложение подставит Relay и код автоматически.",
     value: deepLink,
   };
 }
@@ -38,6 +47,8 @@ function pairingModalHtml(): string {
   const modal = S.pairingModal;
   if (!modal) return "";
   const { hint, value } = pairingCommand(modal.tab);
+  const deepLink = `osnova-deck://pair?relay=${encodeURIComponent(modal.origin)}&code=${encodeURIComponent(modal.code)}`;
+  const qr = modal.tab === "app" ? safeQr(deepLink, `QR-код привязки ${modal.code}`) : "";
   const tabs: Array<[string, string]> = [
     ["app", "Приложение"], ["linux", "Linux"], ["windows", "Windows"], ["macoscli", "macOS CLI"],
   ];
@@ -47,10 +58,11 @@ function pairingModalHtml(): string {
         <div class="modal-head">
           <div>
             <h2>Подключение компьютера</h2>
-            <p>Введите код в AgentDeck Host или выполните команду на компьютере, где установлены харнесы.</p>
+            <p>Введите код в OSnova-deck Host или выполните команду на компьютере, где установлены харнесы.</p>
           </div>
           <button class="icon-btn" type="button" data-action="close-modal" title="Закрыть">×</button>
         </div>
+        ${qr ? `<div class="qr-box-center"><div class="qr-frame">${qr}</div></div>` : ""}
         <div class="code-big">${esc(modal.code)}</div>
         <div class="row" style="justify-content:center;margin-bottom:12px">
           <span class="muted small">Действует до ${esc(fmtDateTime(modal.expiresAt))}</span>
@@ -62,7 +74,134 @@ function pairingModalHtml(): string {
         <div class="info-box" style="margin-bottom:10px">${esc(hint)}</div>
         <pre class="code-block" id="pairing-value">${esc(value)}</pre>
         <div class="modal-actions">
-          <button class="btn small" type="button" data-action="open-releases">Скачать AgentDeck Host</button>
+          <button class="btn small" type="button" data-action="open-releases">Скачать OSnova-deck Host</button>
+          <button class="btn small primary" type="button" data-action="close-modal">Готово</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function connectHostModalHtml(): string {
+  const modal = S.connectHostModal;
+  if (!modal) return "";
+  return `
+    <div class="modal-backdrop">
+      <form class="modal" data-form="connect-host">
+        <div class="modal-head">
+          <div>
+            <h2>Подключиться к компьютеру по коду</h2>
+            <p>Введите код с экрана OSnova-deck Host (или вставьте ссылку из QR-кода).</p>
+          </div>
+          <button class="icon-btn" type="button" data-action="close-modal" title="Закрыть">×</button>
+        </div>
+        <label class="field">
+          <span>Код подключения или ссылка из QR</span>
+          <input id="connect-host-input" type="text" placeholder="7K4M-9Q2P или https://relay.../connect?code=..." value="${esc(modal.input)}" spellcheck="false" autocomplete="off" autofocus>
+        </label>
+        <label class="row" style="gap:8px;margin-bottom:12px;cursor:pointer;font-size:12.5px">
+          <input type="checkbox" data-change="connect-host-multi" ${modal.multiUser ? "checked" : ""}>
+          <span>При привязке нового ПК сразу включить многопользовательский режим</span>
+        </label>
+        ${modal.error ? `<div class="error-box">${esc(modal.error)}</div>` : ""}
+        <div class="modal-actions">
+          <button class="btn small" type="button" data-action="close-modal">Отмена</button>
+          <button class="btn small primary" type="submit" ${modal.busy ? "disabled" : ""}>${modal.busy ? "Подключаем…" : "Подключиться"}</button>
+        </div>
+      </form>
+    </div>`;
+}
+
+function hostAccessModalHtml(): string {
+  const modal = S.hostAccessModal;
+  if (!modal) return "";
+  const access = modal.access;
+  const connect = modal.connect;
+  const multi = Boolean(access?.multiUser);
+  const qr = connect ? safeQr(connect.connectUrl, `QR-код подключения ${connect.code}`) : "";
+  const members = access?.members ?? [];
+  const isAdmin = S.auth?.user?.role === "admin";
+  const selfId = S.auth?.user?.id;
+  const memberIds = new Set(members.map(member => member.userId));
+  const q = modal.userQuery.trim().toLowerCase();
+  const candidates = modal.serverUsers.filter(u => {
+    if (u.id === selfId || u.id === access?.ownerId || memberIds.has(u.id)) return false;
+    if (!q) return true;
+    return (u.displayName || "").toLowerCase().includes(q) || (u.email || "").toLowerCase().includes(q);
+  });
+  const serverUsersHtml = isAdmin
+    ? `<div style="margin-bottom:12px">
+        <div class="row between" style="margin-bottom:6px"><span class="small"><b>Пользователи сервера</b></span><span class="muted small">${candidates.length}</span></div>
+        <input id="host-access-user-search" type="text" value="${esc(modal.userQuery)}" placeholder="Поиск по имени или email…" spellcheck="false" autocomplete="off" style="margin-bottom:8px">
+        ${modal.loadingUsers
+          ? '<div class="muted small">Загружаем список пользователей…</div>'
+          : modal.usersError
+            ? `<div class="error-box" style="margin-bottom:8px">${esc(modal.usersError)}</div>`
+            : candidates.length
+              ? `<div class="workspaces-list" style="max-height:170px;overflow:auto">
+                  ${candidates.map(u => `
+                    <div class="ws-item">
+                      <div style="min-width:0;flex:1">
+                        <div style="font-weight:600;font-size:12.5px">${esc(u.displayName || u.email)}${u.role === "admin" ? ' <span class="pill blue">Админ</span>' : ""}</div>
+                        <div class="muted small" style="overflow:hidden;text-overflow:ellipsis">${esc(u.email)}</div>
+                      </div>
+                      <button class="btn tiny primary" type="button" data-action="host-access-pick-user" data-user="${esc(u.id)}" data-label="${esc(u.displayName || u.email)}" ${modal.busy ? "disabled" : ""}>+ Добавить</button>
+                    </div>`).join("")}
+                </div>`
+              : `<div class="muted small">${q ? "Никто не найден по запросу." : "Все зарегистрированные пользователи уже имеют доступ."}</div>`}
+      </div>`
+    : "";
+  const membersHtml = members.length
+    ? members.map(member => `
+      <div class="ws-item">
+        <div style="min-width:0;flex:1">
+          <div style="font-weight:600;font-size:13px">${esc(member.displayName || member.email || member.userId)}</div>
+          <div class="muted small">${esc([member.email, member.addedAt ? `с ${fmtDateTime(member.addedAt)}` : ""].filter(Boolean).join(" · "))}</div>
+        </div>
+        <button class="btn tiny danger" type="button" data-action="host-access-remove-member" data-user="${esc(member.userId)}" ${modal.busy ? "disabled" : ""}>Отключить</button>
+      </div>`).join("")
+    : '<div class="muted small" style="padding:6px 0">Пока подключён только владелец.</div>';
+  return `
+    <div class="modal-backdrop">
+      <div class="modal wide">
+        <div class="modal-head">
+          <div>
+            <h2>Доступ и QR-код · ${esc(modal.hostName)}</h2>
+            <p>Управляйте многопользовательским доступом и показывайте QR-код для подключения с телефона.</p>
+          </div>
+          <button class="icon-btn" type="button" data-action="close-modal" title="Закрыть">×</button>
+        </div>
+        ${modal.error ? `<div class="error-box">${esc(modal.error)}</div>` : ""}
+        ${modal.loading ? '<div class="muted small" style="padding:8px 0">Загружаем настройки доступа…</div>' : `
+          <div class="host-access-grid">
+            <div class="host-access-qr">
+              ${qr ? `<div class="qr-frame">${qr}</div>` : '<div class="muted small">QR-код недоступен</div>'}
+              ${connect ? `
+                <div class="code-big" style="font-size:18px;margin:10px 0 4px">${esc(connect.code)}</div>
+                <div class="muted small" style="margin-bottom:8px">Действует до ${esc(fmtDateTime(connect.expiresAt))}</div>
+                <div class="row" style="justify-content:center;gap:6px;flex-wrap:wrap">
+                  <button class="btn tiny" type="button" data-action="host-access-copy-url">Копировать ссылку</button>
+                  <button class="btn tiny" type="button" data-action="host-access-rotate-qr" ${modal.busy ? "disabled" : ""}>Обновить QR</button>
+                </div>` : ""}
+            </div>
+            <div class="host-access-controls">
+              <label class="row between" style="padding:10px 12px;border:1px solid var(--border);border-radius:10px;cursor:pointer;margin-bottom:12px">
+                <div>
+                  <b style="display:block;font-size:13px">Многопользовательский режим</b>
+                  <span class="muted small">Разрешить другим пользователям подключаться к этому ПК со своими аккаунтами</span>
+                </div>
+                <input type="checkbox" data-change="host-access-multi" ${multi ? "checked" : ""} ${modal.busy ? "disabled" : ""}>
+              </label>
+              ${serverUsersHtml}
+              <form class="row" style="gap:8px;margin-bottom:12px" data-form="host-access-add-member">
+                <input id="host-access-member-input" class="grow" type="text" placeholder="Email или ID пользователя" value="${esc(modal.memberInput)}" spellcheck="false">
+                <button class="btn small primary" type="submit" ${modal.busy ? "disabled" : ""}>Добавить</button>
+              </form>
+              <div class="muted small" style="margin-bottom:6px">Участники (${members.length})</div>
+              <div class="workspaces-list">${membersHtml}</div>
+            </div>
+          </div>`}
+        <div class="modal-actions">
+          <button class="btn small" type="button" data-action="host-access-refresh" ${modal.loading || modal.busy ? "disabled" : ""}>Обновить</button>
           <button class="btn small primary" type="button" data-action="close-modal">Готово</button>
         </div>
       </div>
@@ -72,11 +211,13 @@ function pairingModalHtml(): string {
 function workspacesModalHtml(): string {
   const modal = S.workspacesModal;
   if (!modal) return "";
+  const host = S.hosts.find(item => item.id === modal.hostId);
+  const canEdit = host?.accessRole !== "collaborator";
   const items = modal.list.length
     ? modal.list.map(path => `
       <div class="ws-item">
         <span class="path" title="${esc(path)}">${esc(path)}</span>
-        <button class="icon-btn" type="button" data-action="ws-remove" data-path="${esc(path)}" title="Убрать папку" ${modal.list.length <= 1 || modal.busy ? "disabled" : ""}>×</button>
+        ${canEdit ? `<button class="icon-btn" type="button" data-action="ws-remove" data-path="${esc(path)}" title="Убрать папку" ${modal.list.length <= 1 || modal.busy ? "disabled" : ""}>×</button>` : ""}
       </div>`).join("")
     : '<div class="muted small">Нет разрешённых папок.</div>';
   const browse = modal.browse;
@@ -86,7 +227,7 @@ function workspacesModalHtml(): string {
         <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(entry.name)}</span>
         <div class="row" style="gap:4px">
           <button class="btn tiny" type="button" data-action="ws-browse" data-path="${esc(entry.path)}">Открыть</button>
-          <button class="btn tiny" type="button" data-action="ws-add-path" data-path="${esc(entry.path)}" ${modal.busy ? "disabled" : ""}>+</button>
+          ${canEdit ? `<button class="btn tiny" type="button" data-action="ws-add-path" data-path="${esc(entry.path)}" ${modal.busy ? "disabled" : ""}>+</button>` : ""}
         </div>
       </div>`).join("")
     : '<div class="muted small">Папок нет.</div>';
@@ -96,7 +237,7 @@ function workspacesModalHtml(): string {
         <div class="modal-head">
           <div>
             <h2>Разрешённые папки · ${esc(modal.hostName)}</h2>
-            <p>Агенты на этом компьютере могут открывать только перечисленные каталоги.</p>
+            <p>${canEdit ? "Агенты на этом компьютере могут открывать только перечисленные каталоги." : "Только владелец компьютера может изменять список разрешённых каталогов."}</p>
           </div>
           <button class="icon-btn" type="button" data-action="close-modal" title="Закрыть">×</button>
         </div>
@@ -107,6 +248,7 @@ function workspacesModalHtml(): string {
             <button class="btn tiny" type="button" data-action="ws-refresh" ${modal.busy ? "disabled" : ""}>Обновить</button>
           </div>
           <div class="workspaces-list">${items}</div>
+          ${canEdit ? `
           <div class="row" style="margin-top:10px">
             <input id="ws-manual" class="grow" type="text" placeholder="/абсолютный/путь/на/компьютере" value="${esc(modal.manual)}" spellcheck="false">
             <button class="btn small" type="button" data-action="ws-add-manual" ${modal.busy ? "disabled" : ""}>Добавить</button>
@@ -122,7 +264,7 @@ function workspacesModalHtml(): string {
             <div class="info-box mono" style="margin-bottom:8px;word-break:break-all">${esc(browse?.path || modal.list[0] || "—")}</div>
             ${browse ? `<button class="btn small" type="button" data-action="ws-add-current" ${modal.busy ? "disabled" : ""}>+ Добавить эту папку</button>` : ""}
             <div class="browse-list">${browse ? entries : '<div class="muted small">Не удалось загрузить список папок.</div>'}</div>
-          </div>`}
+          </div>` : ""}`}
         <div class="modal-actions"><button class="btn small primary" type="button" data-action="close-modal">Готово</button></div>
       </div>
     </div>`;
@@ -203,7 +345,7 @@ function deleteAgentModalHtml(): string {
     <div class="modal-backdrop">
       <div class="modal">
         <div class="modal-head">
-          <div><h2>Удалить агента?</h2><p>Агент «${esc(modal.name)}» будет удалён с компьютера в конфигурации AgentDeck.</p></div>
+          <div><h2>Удалить агента?</h2><p>Агент «${esc(modal.name)}» будет удалён с компьютера в конфигурации OSnova-deck.</p></div>
           <button class="icon-btn" type="button" data-action="close-modal" title="Закрыть">×</button>
         </div>
         ${modal.error ? `<div class="error-box">${esc(modal.error)}</div>` : ""}
@@ -303,6 +445,8 @@ export function renderModal(): void {
   if (!root) return;
   let html = "";
   if (S.pairingModal) html = pairingModalHtml();
+  else if (S.connectHostModal) html = connectHostModalHtml();
+  else if (S.hostAccessModal) html = hostAccessModalHtml();
   else if (S.workspacesModal) html = workspacesModalHtml();
   else if (S.logsModal) html = logsModalHtml();
   else if (S.renameModal) html = renameModalHtml();
@@ -326,6 +470,8 @@ export function renderModal(): void {
 
 export function closeModal(): void {
   S.pairingModal = null;
+  S.connectHostModal = null;
+  S.hostAccessModal = null;
   S.workspacesModal = null;
   S.logsModal = null;
   S.renameModal = null;

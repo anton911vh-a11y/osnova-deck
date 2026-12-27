@@ -890,7 +890,7 @@ export function roomInviteModalHtml(): string {
     <div class="modal-backdrop">
       <div class="modal" data-modal="true">
         <div class="modal-head">
-          <div><h2>Пригласить участника</h2><p>${isAdmin ? "Выберите пользователя из списка сервера или введите email вручную." : "Введите email или ID пользователя, который зарегистрирован в AgentDeck."}</p></div>
+          <div><h2>Пригласить участника</h2><p>${isAdmin ? "Выберите пользователя из списка сервера или введите email вручную." : "Введите email или ID пользователя, который зарегистрирован в OSnova-deck."}</p></div>
           <button class="icon-btn" type="button" data-action="close-modal" title="Закрыть">×</button>
         </div>
         ${listHtml}

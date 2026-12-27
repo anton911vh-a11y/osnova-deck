@@ -14,17 +14,17 @@ val keystoreProperties = Properties().apply {
 }
 val releaseKeystorePath: String? = System.getenv("ANDROID_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
     ?: keystoreProperties.getProperty("storeFile")?.takeIf { it.isNotBlank() }?.let { rootProject.file(it).absolutePath }
-    ?: listOf("agentdeck-release.keystore", "release.keystore").map { file(it) }.firstOrNull { it.exists() }?.absolutePath
+    ?: listOf("osnova-deck-release.keystore", "release.keystore").map { file(it) }.firstOrNull { it.exists() }?.absolutePath
 val releaseStorePassword: String = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: keystoreProperties.getProperty("storePassword") ?: ""
-val releaseKeyAlias: String = System.getenv("ANDROID_KEY_ALIAS") ?: keystoreProperties.getProperty("keyAlias") ?: "agentdeck"
+val releaseKeyAlias: String = System.getenv("ANDROID_KEY_ALIAS") ?: keystoreProperties.getProperty("keyAlias") ?: "osnova-deck"
 val releaseKeyPassword: String = System.getenv("ANDROID_KEY_PASSWORD") ?: keystoreProperties.getProperty("keyPassword") ?: releaseStorePassword
 val hasReleaseKeystore = releaseKeystorePath != null && file(releaseKeystorePath).exists() && releaseStorePassword.isNotEmpty()
 
 android {
-    namespace = "com.agentdeck.app"
+    namespace = "com.osnovadeck.app"
     compileSdk = 34
     defaultConfig {
-        applicationId = "com.agentdeck.app"
+        applicationId = "com.osnovadeck.app"
         minSdk = 26
         targetSdk = 34
         versionCode = 42
@@ -47,7 +47,7 @@ android {
     buildTypes {
         release {
             // Release builds are non-debuggable. Signed with the release
-            // keystore when ANDROID_KEYSTORE_PATH (or android/app/agentdeck-release.keystore)
+            // keystore when ANDROID_KEYSTORE_PATH (or android/app/osnova-deck-release.keystore)
             // is available, otherwise fall back to the debug key so the APK stays installable.
             isDebuggable = false
             isMinifyEnabled = false

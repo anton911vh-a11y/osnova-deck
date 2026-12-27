@@ -1,11 +1,11 @@
-# AgentDeck wire protocol v1
+# OSnova-deck wire protocol v1
 
 Контракт между Android-приложением, Relay и Host Agent. Все JSON — UTF-8, поля camelCase, время ISO-8601 UTC. Версия контракта: `1`.
 
 ## 0. Термины
 
 - **Relay** — публичный сервер (VPS) с TLS. Origin: `https://relay.example.com`; в LAN-режиме допускается `http://192.168.x.x:8787`.
-- **Host** — компьютер с запущенным `agentdeck-host`. Всегда инициирует исходящее WSS-соединение к Relay.
+- **Host** — компьютер с запущенным `osnova-deck-host`. Всегда инициирует исходящее WSS-соединение к Relay.
 - **Agent** — агент на хосте: `acp` (DSH, Antigravity) или `exec` (CLI-команда).
 - **Host mount** — префикс проксирования web UI: `/ui/{hostId}/`.
 - **UI mount** — `/ui/{hostId}/` для WebView; DSH запускается с `--public-url {publicOrigin}/ui/{hostId}/ --trusted-host {relayHost}`.
@@ -17,7 +17,7 @@
 Коды: `bad-request`, `unauthorized`, `forbidden`, `not-found`, `conflict`, `rate-limited`, `host-offline`, `agent-error`, `internal`.
 
 ### 1.1 Health
-`GET /v1/healthz` → 200 `{ "ok": true, "name": "agentdeck-relay", "version": "1.0.0", "time": "..." }` (без auth).
+`GET /v1/healthz` → 200 `{ "ok": true, "name": "osnova-deck-relay", "version": "1.0.0", "time": "..." }` (без auth).
 
 ### 1.2 Auth
 `POST /v1/auth/register` body `{ email, password, displayName? }` → 201
@@ -25,9 +25,9 @@
 { "user": { "id": "u_...", "email": "...", "displayName": "...", "createdAt": "..." },
   "accessToken": "...", "refreshToken": "...", "expiresIn": 3600 }
 ```
-Пароль ≥ 8 символов. Ответ также ставит cookie `ad_sess` (HttpOnly, Secure при https, SameSite=Lax, Path=/, Max-Age 30d) = подписанный токен сессии для WebView.
+Пароль ≥ 8 символов. Ответ также ставит cookie `od_sess` (HttpOnly, Secure при https, SameSite=Lax, Path=/, Max-Age 30d) = подписанный токен сессии для WebView.
 
-`POST /v1/auth/login` `{ email, password }` → 200 то же тело + cookie `ad_sess`.
+`POST /v1/auth/login` `{ email, password }` → 200 то же тело + cookie `od_sess`.
 `POST /v1/auth/refresh` `{ refreshToken }` → 200 `{ accessToken, refreshToken, expiresIn }` (rotation; старый refresh инвалидируется).
 `POST /v1/auth/logout` (auth) → 204; отзывает refresh текущей сессии.
 `GET /v1/me` → `{ user }`.
@@ -47,7 +47,7 @@
 `DELETE /v1/hosts/{hostId}` → 204 (отзывает host token, закрывает туннель).
 
 ### 1.4 Pairing
-`POST /v1/pairing/codes` (auth) → 201 `{ "code": "7K4M-9Q2P", "expiresAt": "...", "hostCommandHint": "agentdeck-host pair 7K4M-9Q2P --relay https://..." }`.
+`POST /v1/pairing/codes` (auth) → 201 `{ "code": "7K4M-9Q2P", "expiresAt": "...", "hostCommandHint": "osnova-deck-host pair 7K4M-9Q2P --relay https://..." }`.
 Код: 8 символов алфавита `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` (без похожих), формат `XXXX-XXXX`, TTL 10 мин, одноразовый.
 `POST /v1/pairing/claim` (без auth, rate-limited) body
 ```json
@@ -84,7 +84,7 @@ AgentInfo:
 - `x/sessions` params `{ cwd?: string }` → `{ sessions: [{ sessionId, cwd, title?, updatedAt }] }` (прокси к session/list, устойчиво к отсутствию list-возможности у агента).
 - `x/ping` → `{ pong: true, now }`.
 
-Формат `TranscriptEntry`: `{ seq: number, at: string, kind: "update"|"permission"|"user", payload: any }`, где `payload` — исходный JSON уведомления/ответа. Хост хранит транскрипты в `~/.agentdeck/transcripts/{agentId}/{sessionId}.jsonl`.
+Формат `TranscriptEntry`: `{ seq: number, at: string, kind: "update"|"permission"|"user", payload: any }`, где `payload` — исходный JSON уведомления/ответа. Хост хранит транскрипты в `~/.osnova-deck/transcripts/{agentId}/{sessionId}.jsonl`.
 
 При отсутствии подключённого клиента ACP-процесс может продолжать работу; permission-запросы буферизуются (TTL 120 с, затем reject). При подключении клиента буфер доставляется.
 
@@ -94,13 +94,13 @@ AgentInfo:
 { "enterPath": "/ui/h_ab12/enter?ticket=tk_...", "expiresAt": "..." }
 ```
 Relay вызывает host `ui.bootstrap`, получает DSH tokenized URL, создаёт одноразовый ticket (TTL 60 с, привязан к hostId+userId), возвращает enterPath.
-Приложение открывает WebView на `{publicUrl}{enterPath}` (cookie `ad_sess` уже есть).
+Приложение открывает WebView на `{publicUrl}{enterPath}` (cookie `od_sess` уже есть).
 `GET /ui/{hostId}/enter?ticket=...`:
-1. Проверить cookie `ad_sess` и ticket (одноразовый).
+1. Проверить cookie `od_sess` и ticket (одноразовый).
 2. Server-side: через туннель запросить DSH `GET /?token=...` с `Host: {relayHost}`; получить 303 + `Set-Cookie: dsh-auth-*` (Path=/).
 3. Переписать `Path=/` → `Path=/ui/{hostId}/`, добавить `Secure` если схема https; установить в ответ браузеру.
 4. 303 `Location: /ui/{hostId}/`.
-`ALL /ui/{hostId}/*`: проверить `ad_sess` cookie; для mutating (POST/PUT/PATCH/DELETE) проверить `Origin` = public origin; проксировать через туннель:
+`ALL /ui/{hostId}/*`: проверить `od_sess` cookie; для mutating (POST/PUT/PATCH/DELETE) проверить `Origin` = public origin; проксировать через туннель:
 - path после `/ui/{hostId}` (сохранить query);
 - `Host` = relay host (не переписывать на localhost);
 - заголовки `Upgrade`, `Connection`, `Sec-WebSocket-*` пробрасывать;
@@ -123,7 +123,7 @@ dsh --profile web --no-open --port 0 --public-url {publicOrigin}/ui/{hostId}/ --
 ## 2. Tunnel protocol (Relay ↔ Host)
 
 Одно WSS-соединение: `GET /v1/tunnel` (upgrade), заголовки:
-`Authorization: Bearer <hostToken>`, `X-AgentDeck-Host-Id: <hostId>`, `X-AgentDeck-Version: 1`.
+`Authorization: Bearer <hostToken>`, `X-OSnova-deck-Host-Id: <hostId>`, `X-OSnova-deck-Version: 1`.
 Relay находит host по hostId, сверяет hash(token). При успехе — `hello-ok`.
 
 Все кадры — JSON text. Бинарные данные — base64 в полях `data`.
@@ -137,7 +137,7 @@ relay → host: { "type": "ping", "t": 123 } ; host → relay { "type": "pong", 
 ```
 Keepalive 25 с. Разрыв → host переподключается с exponential backoff (1s..60s), сохраняя сессии/процессы.
 
-Маршрутизация локальных запросов: relay хранит для пары (hostId, agentId) локальный порт web-сервера (получен из `ui.bootstrap`) и добавляет в `http.open`/`ws.open` заголовок `x-agentdeck-port: <port>`. Host agent открывает соединение на `127.0.0.1:<port>`, а `Host`/путь/заголовки передаёт как получены (Host = публичный authority relay). Заголовок `x-agentdeck-port` не пересылается в локальный сервер.
+Маршрутизация локальных запросов: relay хранит для пары (hostId, agentId) локальный порт web-сервера (получен из `ui.bootstrap`) и добавляет в `http.open`/`ws.open` заголовок `x-osnova-deck-port: <port>`. Host agent открывает соединение на `127.0.0.1:<port>`, а `Host`/путь/заголовки передаёт как получены (Host = публичный authority relay). Заголовок `x-osnova-deck-port` не пересылается в локальный сервер.
 
 ### 2.2 HTTP-потоки
 relay → host:
@@ -201,7 +201,7 @@ Relay использует их для online-статуса, стриминга
 
 ## 3. Хранилище Relay (JSON)
 
-Файл `DATA_DIR/agentdeck.json`, атомарная запись (tmp+rename), версия схемы:
+Файл `DATA_DIR/osnova-deck.json`, атомарная запись (tmp+rename), версия схемы:
 ```json
 { "version": 1, "users": [ { "id", "email", "passwordHash", "salt", "displayName", "createdAt" } ],
   "sessions": [ { "id", "userId", "refreshTokenHash", "createdAt", "lastUsedAt", "expiresAt", "revoked" } ],
@@ -221,4 +221,29 @@ Relay использует их для online-статуса, стриминга
 
 ## 5. Совместимость
 
-Поле `X-AgentDeck-Version: 1` в туннеле и `/v1/healthz.version`. Несовпадение major → отказ с `unsupported-version`. ACP версия — 1 (protocolVersion: 1). Кастомные `x/*` методы допустимы; стандартные ACP-методы обязаны проксироваться без изменений.
+Поле `X-OSnova-deck-Version: 1` в туннеле и `/v1/healthz.version`. Несовпадение major → отказ с `unsupported-version`. ACP версия — 1 (protocolVersion: 1). Кастомные `x/*` методы допустимы; стандартные ACP-методы обязаны проксироваться без изменений.
+
+## Многопользовательский доступ к хосту и QR-подключение
+
+Один компьютер (хост) по умолчанию принадлежит одному владельцу (`accessRole: "owner"`, `multiUser: false`). Владелец (из мобильного/десктопного клиента или непосредственно в приложении ПК Host) может включить многопользовательский режим (`multiUser: true`), после чего другие зарегистрированные пользователи этого Relay могут подключаться к компьютеру в роли `collaborator`.
+
+### Права ролей на хосте
+
+- **owner** — полный доступ: управление агентами, логами, разрешёнными папками, переименованием/удалением хоста, переключением `multiUser`, добавлением и отключением участников, генерацией QR-кодов.
+- **collaborator** (только пока `multiUser === true` и пользователь есть в `members`) — видит хост в `GET /v1/hosts`, может открывать ACP-чаты, запускать агентов (`start`), просматривать разрешённые папки, запускать задачи (задачи изолированы по `createdBy`, чужие задачи участников скрыты; владелец видит все задачи на своём ПК), открывать Web UI и покинуть хост через `DELETE /v1/hosts/:id/access/members/me`.
+- Запрещено для `collaborator` (`403 forbidden`): `PATCH/DELETE /v1/hosts/:id`, `PATCH /v1/hosts/:id/workspaces`, `GET /v1/hosts/:id/logs`, `POST/PATCH/DELETE /v1/hosts/:id/agents`, `POST /v1/hosts/:id/agents/:aid/stop`, управление доступом других пользователей.
+- При отключении участника или выключении `multiUser: false` Relay немедленно закрывает все активные WebSocket-соединения этого участника к хосту (код `1008`) и аннулирует его UI-маршруты и тикеты.
+
+### Эндпоинты доступа и QR
+
+- **Хост-инициированная QR-привязка (для непривязанного ПК):**
+  - `POST /v1/pairing/host-sessions` — создаёт временную сессию (TTL 10 мин), возвращает `{ sessionId, code, pollSecret, expiresAt, connectUrl, deepLink }`, где `connectUrl = "<origin>/connect?pair=<CODE>"`.
+  - `POST /v1/pairing/host-sessions/:sessionId/poll` `{ pollSecret }` — опрос со стороны ПК (`pending` / `approved` с одноразовой выдачей `hostId`, `hostToken` / `expired`).
+  - `POST /v1/pairing/host-sessions/approve` (Bearer user) `{ code, multiUser? }` — подтверждение привязки с телефона или Web.
+- **Подключение к привязанному ПК по QR-коду:**
+  - `POST /v1/host/connect-code` (Host auth: `Bearer <hostToken>` + `X-OSnova-deck-Host-Id`) и `POST /v1/hosts/:id/connect-code` (owner) — выпускает новый QR-код подключения (TTL 10 мин, ротирует предыдущий): `{ hostId, hostName, code, expiresAt, multiUser, connectUrl, deepLink }`, где `connectUrl = "<origin>/connect?code=<CODE>"` и `deepLink = "osnova-deck://connect?relay=...&code=...&host=..."`.
+  - `POST /v1/hosts/connect` (Bearer user) `{ code, hostId? }` — подключает пользователя к хосту (возвращает `403 multi-user-disabled`, если пользователь не владелец и `multiUser === false`).
+  - `GET /connect` — мобильная страница подключения по QR-коду (открывается камерой смартфона; предлагает перейти в приложение по `osnova-deck://connect?...` или войти и подключиться прямо в браузере).
+- **Управление многопользовательским доступом:**
+  - Со стороны ПК Host (Host auth): `GET /v1/host/access`, `PATCH /v1/host/access` `{ multiUser }`, `DELETE /v1/host/access/members/:userId`.
+  - Со стороны клиента (User auth): `GET /v1/hosts/:id/access`, `PATCH /v1/hosts/:id/access` `{ multiUser }`, `POST /v1/hosts/:id/access/members` `{ userId }`, `DELETE /v1/hosts/:id/access/members/:userId` (или `me` для выхода участника).

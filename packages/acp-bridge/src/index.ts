@@ -1,5 +1,5 @@
 /**
- * @agentdeck/acp-bridge — ACP v1 client + multi-client hub for host agents.
+ * @osnova-deck/acp-bridge — ACP v1 client + multi-client hub for host agents.
  *
  * Owned by the ACP implementation task. The public surface below is a contract
  * used by apps/host-agent; keep it stable (additive changes only).
@@ -7,7 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { posix, win32 } from "node:path";
-import type { JsonRpcMessage, JsonRpcRequest, JsonRpcResponse, PermissionMode, TranscriptEntry } from "@agentdeck/protocol";
+import type { JsonRpcMessage, JsonRpcRequest, JsonRpcResponse, PermissionMode, TranscriptEntry } from "@osnova-deck/protocol";
 import { AcpConnection, killWinProcessTree, prepareSpawn } from "./connection.js";
 import { AcpProcessError, parseLine, record, RpcError } from "./rpc.js";
 import { Transcripts } from "./transcripts.js";
@@ -170,7 +170,7 @@ function normalizeForCompare(pathValue: string, isWin: boolean): string {
 }
 
 const SENSITIVE_PATH_SEGMENTS = new Set([
-  ".ssh", ".gnupg", ".aws", ".agentdeck", ".dsh", ".kube", ".claude", ".codex", ".docker",
+  ".ssh", ".gnupg", ".aws", ".osnova-deck", ".dsh", ".kube", ".claude", ".codex", ".docker",
 ]);
 
 function hasSensitiveSegment(resolvedPath: string): boolean {
@@ -433,7 +433,7 @@ export class AcpHub {
         params: {
           protocolVersion: 1,
           clientCapabilities: { terminal: true },
-          clientInfo: this.options.clientInfo ?? { name: "AgentDeck", version: "1.0.0" },
+          clientInfo: this.options.clientInfo ?? { name: "OSnova-deck", version: "1.0.0" },
         },
       }, this.requestTimeoutMs);
       const initialize = record(requireResult(response));

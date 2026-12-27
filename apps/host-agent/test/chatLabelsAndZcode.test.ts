@@ -7,7 +7,7 @@ import { ChatLabelStore } from "../src/chats/chatLabels.ts";
 import { ZCodeChats } from "../src/chats/zcodeChats.ts";
 
 test("ChatLabelStore persists chat and project renames and clears on empty title", () => {
-  const dir = mkdtempSync(join(tmpdir(), "agentdeck-labels-"));
+  const dir = mkdtempSync(join(tmpdir(), "osnova-deck-labels-"));
   try {
     const store = new ChatLabelStore(dir);
     store.renameChat("dsh", "chat-1", "  Моя ветка  ");
@@ -51,7 +51,7 @@ test("ChatLabelStore persists chat and project renames and clears on empty title
 });
 
 test("antigravityAcpArgs shares desktop antigravity app-data-dir when present", () => {
-  const home = mkdtempSync(join(tmpdir(), "agentdeck-agy-"));
+  const home = mkdtempSync(join(tmpdir(), "osnova-deck-agy-"));
   try {
     expect(antigravityAcpArgs(home)).toEqual(["acp"]);
     mkdirSync(join(home, ".gemini", "antigravity"), { recursive: true });
@@ -62,7 +62,7 @@ test("antigravityAcpArgs shares desktop antigravity app-data-dir when present", 
 });
 
 test("ZCodeChats supports new, list, open, branch, options and setConfigOption", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "agentdeck-zcode-"));
+  const dir = mkdtempSync(join(tmpdir(), "osnova-deck-zcode-"));
   try {
     const zcode = new ZCodeChats(
       { command: "zcode", deckHome: dir },

@@ -320,10 +320,18 @@ export class Rooms {
       if (members && members.length && !members.some(member => member.id === leader)) {
         throw badRequest("Лидер команды должен быть в составе команды");
       }
+      this.assertActorAllowed(room, leader);
       team.leader = leader.slice(0, 200);
     }
     if (body.subordinates !== undefined) {
       validateSubordinates(body.subordinates);
+      for (const entry of body.subordinates as Array<string | { harness: string; hostId?: string; agentId?: string }>) {
+        if (typeof entry === "string") {
+          this.assertActorAllowed(room, entry.trim());
+        } else if (entry.hostId && entry.agentId) {
+          this.assertActorAllowed(room, `agent:${entry.hostId.trim()}:${entry.agentId.trim()}`);
+        }
+      }
       team.subordinates = body.subordinates as RoomTeam["subordinates"];
     }
     if (body.experts !== undefined) {
@@ -333,7 +341,9 @@ export class Rooms {
       const experts: Record<string, string> = {};
       for (const [skill, actorId] of Object.entries(body.experts as Record<string, unknown>)) {
         if (typeof actorId !== "string" || !actorId.trim()) throw badRequest("Invalid experts");
-        experts[skill.slice(0, 80)] = actorId.trim().slice(0, 200);
+        const trimmed = actorId.trim();
+        this.assertActorAllowed(room, trimmed);
+        experts[skill.slice(0, 80)] = trimmed.slice(0, 200);
       }
       team.experts = experts;
     }
@@ -385,6 +395,35 @@ export class Rooms {
       return { id: member.userId, displayName: member.displayName, email: member.email, role: member.role, hosts };
     });
     return { roomId: room.id, users };
+  }
+
+  private assertHostAllowed(room: Room, hostId: string): void {
+    const memberIds = new Set<string>([room.ownerId, ...room.members.map(member => member.userId)]);
+    const host = this.store.snapshot.hosts.find(row => row.id === hostId);
+    if (!host) throw badRequest("Компьютер не найден");
+    if (!memberIds.has(host.ownerId)) throw new ApiError(403, "forbidden", "Компьютер принадлежит пользователю вне комнаты");
+    const consented = Boolean(room.hostConsents?.[host.id]) || (host.id === room.hostId && host.ownerId === room.ownerId);
+    if (!consented) throw new ApiError(403, "forbidden", "Владелец компьютера не разрешил использовать его в этой комнате");
+  }
+
+  private assertActorAllowed(room: Room, actorId: string): void {
+    if (actorId.startsWith("user:")) {
+      const targetId = actorId.slice("user:".length);
+      const memberIds = new Set<string>([room.ownerId, ...room.members.map(member => member.userId)]);
+      if (!targetId || !memberIds.has(targetId)) {
+        throw new ApiError(403, "forbidden", "Пользователь не является участником комнаты");
+      }
+      return;
+    }
+    if (actorId.startsWith("host:")) {
+      this.assertHostAllowed(room, actorId.slice("host:".length));
+      return;
+    }
+    const agentMatch = /^agent:([^:]+):(.+)$/.exec(actorId);
+    if (agentMatch) {
+      this.assertHostAllowed(room, agentMatch[1]);
+      return;
+    }
   }
 
   private normalizeTeamMembers(room: Room, raw: unknown): RoomTeamActor[] | undefined {

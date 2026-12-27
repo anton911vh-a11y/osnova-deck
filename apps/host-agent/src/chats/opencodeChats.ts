@@ -1,9 +1,9 @@
-import { isPermissionMode, type AcpHub } from "@agentdeck/acp-bridge";
+import { isPermissionMode, type AcpHub } from "@osnova-deck/acp-bridge";
 import type {
   ChatBranchRequest, ChatNewRequest, ChatNewResult, ChatOpenResult, PermissionMode, SubagentSettings,
-} from "@agentdeck/protocol";
+} from "@osnova-deck/protocol";
 import { basename } from "node:path";
-import { agentDeckHome, loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "../config.ts";
+import { osnovaDeckHome, loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "../config.ts";
 import { antigravityMessages } from "./antigravityChats.ts";
 import {
   asArray, asRecord, asText, formatBranchContext, isoDate, isTemporaryCwd, newAcpSession, newestFirst,
@@ -46,7 +46,7 @@ export class OpencodeChats implements ChatProvider {
       this.deckHome = opts;
       this.includeSynthetic = false;
     } else {
-      this.deckHome = opts?.deckHome ?? agentDeckHome();
+      this.deckHome = opts?.deckHome ?? osnovaDeckHome();
       this.includeSynthetic = Boolean(opts?.syntheticOptions ?? true);
     }
   }

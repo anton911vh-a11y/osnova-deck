@@ -5,12 +5,12 @@ COPY packages/relay/package.json packages/relay/package.json
 RUN npm ci --no-audit --no-fund
 COPY packages/protocol/src/ packages/protocol/src/
 COPY packages/relay/src/ packages/relay/src/
-RUN npm run build --workspace @agentdeck/relay \
+RUN npm run build --workspace @osnova-deck/relay \
     && npm prune --omit=dev --no-audit --no-fund
 
 FROM node:24-alpine
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=8787 DATA_DIR=/data \
-    APK_PATH=/app/dist/agentdeck-debug.apk
+    APK_PATH=/app/dist/osnova-deck-debug.apk
 WORKDIR /app
 RUN mkdir /data && chown node:node /data
 COPY --from=build /app/node_modules/ws/ ./node_modules/ws/

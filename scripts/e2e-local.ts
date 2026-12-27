@@ -15,10 +15,10 @@ import WebSocket from "ws";
 const REPO = new URL("..", import.meta.url).pathname;
 const PORT = Number(process.env.E2E_PORT ?? 18000 + Math.floor(Math.random() * 10000));
 const BASE = "http://127.0.0.1:" + PORT;
-const DATA_DIR = mkdtempSync(join(tmpdir(), "agentdeck-e2e-relay-"));
-const HOST_HOME = mkdtempSync(join(tmpdir(), "agentdeck-e2e-host-"));
+const DATA_DIR = mkdtempSync(join(tmpdir(), "osnova-deck-e2e-relay-"));
+const HOST_HOME = mkdtempSync(join(tmpdir(), "osnova-deck-e2e-host-"));
 // host agent only allows workspaces under $HOME by default
-const WORKSPACE = join(homedir(), "agentdeck-e2e-workspace");
+const WORKSPACE = join(homedir(), "osnova-deck-e2e-workspace");
 mkdirSync(WORKSPACE, { recursive: true });
 const children: ChildProcess[] = [];
 let accessToken = "";
@@ -79,13 +79,13 @@ async function main() {
   log("e2e", "relay ready");
 
   // 2. register
-  const email = "e2e-" + Date.now() + "@agentdeck.local";
+  const email = "e2e-" + Date.now() + "@osnova-deck.local";
   const reg = await api("/v1/auth/register", { method: "POST", body: JSON.stringify({ email, password: "e2e-password-123", displayName: "E2E" }) }, "");
   if (!reg.ok) throw new Error("register failed: " + reg.status + " " + (await reg.text()));
   const auth = await reg.json() as { accessToken: string };
   accessToken = auth.accessToken;
   cookie = (reg.headers.getSetCookie?.() ?? []).map((c) => c.split(";")[0]).join("; ");
-  if (!cookie) throw new Error("no ad_sess cookie from register");
+  if (!cookie) throw new Error("no od_sess cookie from register");
   log("e2e", "registered " + email);
 
   // 3. pairing code
@@ -95,7 +95,7 @@ async function main() {
   log("e2e", "pairing code " + code);
 
   // 4. host pair
-  const pair = spawnProc("host-pair", ["apps/host-agent/src/main.ts", "pair", code, "--relay", BASE], { AGENTDECK_HOME: HOST_HOME });
+  const pair = spawnProc("host-pair", ["apps/host-agent/src/main.ts", "pair", code, "--relay", BASE], { OSNOVA_DECK_HOME: HOST_HOME });
   await new Promise<void>((resolve, reject) => {
     pair.on("exit", (c) => (c === 0 ? resolve() : reject(new Error("pair exited " + c))));
     setTimeout(() => reject(new Error("pair timeout")), 60_000);
@@ -103,7 +103,7 @@ async function main() {
   log("e2e", "host paired");
 
   // 5. host run
-  spawnProc("host-run", ["apps/host-agent/src/main.ts", "run"], { AGENTDECK_HOME: HOST_HOME, LOG_LEVEL: "warn" });
+  spawnProc("host-run", ["apps/host-agent/src/main.ts", "run"], { OSNOVA_DECK_HOME: HOST_HOME, LOG_LEVEL: "warn" });
 
   const hosts = await waitFor("host online", async () => {
     const r = await api("/v1/hosts");
@@ -155,7 +155,7 @@ async function testAcp(hostId: string, agentId: string) {
   await new Promise<void>((resolve, reject) => { ws.once("open", resolve); ws.once("error", reject); });
   log("acp", agentId + ": ws connected");
 
-  const init = await send("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "agentdeck-e2e", version: "1.0.0" } });
+  const init = await send("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "osnova-deck-e2e", version: "1.0.0" } });
   if (init.error) throw new Error(agentId + " initialize error: " + JSON.stringify(init.error));
   log("acp", agentId + ": initialized " + JSON.stringify(init.result?.agentInfo ?? {}));
 
@@ -212,7 +212,7 @@ async function waitForPort(): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const server = createServer();
     server.once("error", (error: NodeJS.ErrnoException) => {
-      reject(new Error("port " + PORT + " is already in use (" + error.code + "); another AgentDeck e2e run is probably active"));
+      reject(new Error("port " + PORT + " is already in use (" + error.code + "); another OSnova-deck e2e run is probably active"));
     });
     server.listen(PORT, "127.0.0.1", () => server.close(() => resolve()));
   });

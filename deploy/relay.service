@@ -1,19 +1,19 @@
 [Unit]
-Description=AgentDeck Relay
+Description=OSnova-deck Relay
 After=network.target
 
 [Service]
 Type=simple
 DynamicUser=yes
-StateDirectory=agentdeck-relay
+StateDirectory=osnova-deck-relay
 StateDirectoryMode=0700
-WorkingDirectory=/opt/agentdeck
+WorkingDirectory=/opt/osnova-deck
 Environment=NODE_ENV=production
 Environment=HOST=127.0.0.1
 Environment=PORT=8787
-Environment=DATA_DIR=/var/lib/agentdeck-relay
-EnvironmentFile=-/etc/agentdeck/relay.env
-ExecStart=/usr/bin/node /opt/agentdeck/relay.mjs
+Environment=DATA_DIR=/var/lib/osnova-deck-relay
+EnvironmentFile=-/etc/osnova-deck/relay.env
+ExecStart=/usr/bin/node /opt/osnova-deck/relay.mjs
 Restart=on-failure
 RestartSec=3s
 NoNewPrivileges=yes

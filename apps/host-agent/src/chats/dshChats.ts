@@ -7,12 +7,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { zstdCompressSync } from "node:zlib";
 import { decompress } from "fzstd";
-import { isPermissionMode, type AcpHub } from "@agentdeck/acp-bridge";
+import { isPermissionMode, type AcpHub } from "@osnova-deck/acp-bridge";
 import type {
   AgentQuotaInfo, ChatBranchRequest, ChatImageAttachment, ChatMessage, ChatNewRequest, ChatNewResult, ChatOpenResult,
   ChatSummary, ChatToolCall, PermissionMode, SubagentModelRef, SubagentSettings,
-} from "@agentdeck/protocol";
-import { agentDeckHome, loadAgentPrefs, normalizePermissionMode, readJson, saveAgentPrefs, writeJson } from "../config.ts";
+} from "@osnova-deck/protocol";
+import { osnovaDeckHome, loadAgentPrefs, normalizePermissionMode, readJson, saveAgentPrefs, writeJson } from "../config.ts";
 import { readDshDesktopCatalog } from "../dshAgent.ts";
 import {
   asArray, asRecord, asText, isoDate, newAcpSession, PERMISSION_MODE_OPTIONS, PLAN_MODE_PROMPT_PREFIX,
@@ -374,7 +374,7 @@ export class DshChats implements ChatProvider {
     private readonly home = process.env.DSH_HOME || join(homedir(), ".dsh"),
     private readonly opts: DshChatsOptions = {},
   ) {
-    this.deckHome = opts.deckHome ?? agentDeckHome();
+    this.deckHome = opts.deckHome ?? osnovaDeckHome();
   }
 
   consumePromptPrefix(sessionId: string): string | undefined {
@@ -503,7 +503,7 @@ export class DshChats implements ChatProvider {
   /**
    * Main chats exactly as the Harness sidebar shows them: the workspace registry
    * (workspace.json) lists the root sessions belonging to each project, plus persistent
-   * phone-created chats and copies stored by AgentDeck.
+   * phone-created chats and copies stored by OSnova-deck.
    */
   async list(): Promise<ChatSummary[]> {
     const registryPath = join(this.home, "storages", "workspace.json");

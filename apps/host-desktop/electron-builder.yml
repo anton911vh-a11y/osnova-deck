@@ -1,6 +1,6 @@
-appId: com.agentdeck.host
-productName: AgentDeck Host
-copyright: Copyright © AgentDeck
+appId: com.osnovadeck.host
+productName: OSnova-deck Host
+copyright: Copyright © OSnova-deck
 afterPack: scripts/after-pack.cjs
 directories:
   output: release
@@ -22,14 +22,14 @@ npmRebuild: false
 publish:
   provider: github
   owner: anton911vh-a11y
-  repo: agentdeck
+  repo: osnova-deck
   channel: host
   releaseType: release
-artifactName: AgentDeck-Host-${version}-${os}-${arch}.${ext}
+artifactName: OSnova-deck-Host-${version}-${os}-${arch}.${ext}
 protocols:
-  - name: AgentDeck Host
+  - name: OSnova-deck Host
     schemes:
-      - agentdeck
+      - osnova-deck
 mac:
   category: public.app-category.developer-tools
   icon: build/icon.png
@@ -40,7 +40,7 @@ mac:
     - dmg
     - zip
   extendInfo:
-    NSHumanReadableCopyright: Copyright © AgentDeck
+    NSHumanReadableCopyright: Copyright © OSnova-deck
 win:
   icon: build/icon.png
   target:
@@ -51,19 +51,19 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: AgentDeck Host
-  artifactName: AgentDeck-Host-Setup-${version}-${arch}.${ext}
+  shortcutName: OSnova-deck Host
+  artifactName: OSnova-deck-Host-Setup-${version}-${arch}.${ext}
 linux:
   icon: build/icon.png
-  executableName: agentdeck-host
+  executableName: osnova-deck-host
   category: Development
-  maintainer: AgentDeck
-  synopsis: AgentDeck Host — удалённое управление AI-агентами
+  maintainer: OSnova-deck
+  synopsis: OSnova-deck Host — удалённое управление AI-агентами
   description: >
-    AgentDeck Host работает в системном трее, находит установленные AI-харнесы
+    OSnova-deck Host работает в системном трее, находит установленные AI-харнесы
     (DeepSeek Harness, Antigravity, Codex, Claude Code и др.) и открывает к ним
     защищённый доступ через ваш Relay-сервер.
   target:
     - AppImage
     - deb
-  artifactName: AgentDeck-Host-${version}-${arch}.${ext}
+  artifactName: OSnova-deck-Host-${version}-${arch}.${ext}

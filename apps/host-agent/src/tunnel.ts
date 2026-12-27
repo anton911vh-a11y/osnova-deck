@@ -1,8 +1,8 @@
 import WebSocket from "ws";
 import {
   CONTRACT_VERSION, HOST_ID_HEADER, VERSION_HEADER, isTunnelFrame, uiMountFor, type HostInfo, type TunnelFrame,
-} from "@agentdeck/protocol";
-import type { Logger } from "@agentdeck/acp-bridge";
+} from "@osnova-deck/protocol";
+import type { Logger } from "@osnova-deck/acp-bridge";
 import type { HostConfig } from "./config.ts";
 import type { UiRoute } from "./dshAgent.ts";
 import { LocalProxy, type SendFrame } from "./localProxy.ts";

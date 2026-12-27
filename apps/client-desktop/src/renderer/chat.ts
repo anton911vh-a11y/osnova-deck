@@ -131,7 +131,7 @@ async function initializeAcp(): Promise<void> {
     await rpc("initialize", {
       protocolVersion: 1,
       clientCapabilities: {},
-      clientInfo: { name: "agentdeck-desktop", version: S.boot?.appVersion || "1.0" },
+      clientInfo: { name: "osnova-deck-desktop", version: S.boot?.appVersion || "1.0" },
     });
     if (token !== initToken || S.acpHostId !== hostId || S.acpAgentId !== agentId) return;
     const [listRes, optionsRes, permsRes] = await Promise.all([

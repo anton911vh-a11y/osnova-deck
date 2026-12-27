@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "AgentDeck"
+rootProject.name = "OSnova-deck"
 include(":app")

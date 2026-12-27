@@ -32,7 +32,7 @@ function render(): void {
   const app = document.getElementById("app");
   if (!app) return;
   if (!S.auth) {
-    app.innerHTML = '<div class="auth-wrap"><div class="muted">Загрузка AgentDeck Desktop…</div></div>';
+    app.innerHTML = '<div class="auth-wrap"><div class="muted">Загрузка OSnova-deck Desktop…</div></div>';
     return;
   }
   if (!S.auth.authenticated) {
@@ -143,7 +143,7 @@ function render(): void {
           <span class="logo">
             <svg viewBox="0 0 32 32" width="15" height="15"><circle cx="16" cy="9.5" r="2.8" fill="#fff"/><circle cx="9" cy="21.5" r="2.8" fill="#fff"/><circle cx="23" cy="21.5" r="2.8" fill="#fff"/><path d="M15 11.6 10 19.4M17 11.6l5 7.8M11.6 21.5h8.8" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>
           </span>
-          <span>AgentDeck</span>
+          <span>OSnova-deck</span>
           <span class="ver">${esc(S.boot?.appVersion ? `v${S.boot.appVersion}` : "")}</span>
         </div>
         <nav class="nav">
@@ -270,6 +270,32 @@ async function handleAction(action: string, element: HTMLElement): Promise<void>
     case "open-pairing":
       await Hosts.openPairingModal();
       break;
+    case "connect-host-open":
+      Hosts.openConnectHostModal();
+      break;
+    case "host-access-open":
+      Hosts.openHostAccessModal(dataset.host || "");
+      break;
+    case "host-access-refresh":
+      await Hosts.refreshHostAccessModal(false);
+      break;
+    case "host-access-rotate-qr":
+      await Hosts.rotateHostConnectCode();
+      break;
+    case "host-access-copy-url":
+      if (S.hostAccessModal?.connect) {
+        await Hosts.copyPairingText(S.hostAccessModal.connect.connectUrl);
+      }
+      break;
+    case "host-access-remove-member":
+      await Hosts.removeHostMemberFromModal(dataset.user || "");
+      break;
+    case "host-access-pick-user":
+      await Hosts.addHostMemberById(dataset.user || "", dataset.label || "");
+      break;
+    case "host-leave":
+      await Hosts.leaveSharedHost(dataset.host || "");
+      break;
     case "pairing-tab":
       if (S.pairingModal) {
         S.pairingModal.tab = (dataset.tab as any) || "app";
@@ -282,10 +308,10 @@ async function handleAction(action: string, element: HTMLElement): Promise<void>
       break;
     }
     case "open-releases":
-      await api.openExternal("https://github.com/anton911vh-a11y/agentdeck/releases/latest").catch(error => showToast(friendlyError(error), true));
+      await api.openExternal("https://github.com/anton911vh-a11y/osnova-deck/releases/latest").catch(error => showToast(friendlyError(error), true));
       break;
     case "open-github":
-      await api.openExternal("https://github.com/anton911vh-a11y/agentdeck").catch(error => showToast(friendlyError(error), true));
+      await api.openExternal("https://github.com/anton911vh-a11y/osnova-deck").catch(error => showToast(friendlyError(error), true));
       break;
     case "host-rescan":
       await Hosts.rescanHost(dataset.host || "");
@@ -716,6 +742,12 @@ function bindEvents(): void {
     else if (change === "handoff-to-agent") {
       if (S.handoffModal) { S.handoffModal.toAgent = value; S.handoffModal.packet = null; renderModal(); }
     }
+    else if (change === "connect-host-multi") {
+      if (S.connectHostModal) S.connectHostModal.multiUser = (target as HTMLInputElement).checked;
+    }
+    else if (change === "host-access-multi") {
+      void Hosts.toggleHostMultiUser((target as HTMLInputElement).checked);
+    }
   });
 
   document.addEventListener("input", event => {
@@ -770,6 +802,9 @@ function bindEvents(): void {
       case "handoff-note": if (S.handoffModal) S.handoffModal.note = value; break;
       case "guest-label": if (S.guestModal) S.guestModal.label = value; break;
       case "guest-ttl": if (S.guestModal) S.guestModal.ttlHours = Math.max(1, Math.min(24, Number(value) || 24)); break;
+      case "connect-host-input": if (S.connectHostModal) S.connectHostModal.input = value; break;
+      case "host-access-member-input": if (S.hostAccessModal) S.hostAccessModal.memberInput = value; break;
+      case "host-access-user-search": Hosts.setHostAccessUserQuery(value); break;
     }
   });
 
@@ -783,12 +818,14 @@ function bindEvents(): void {
     else if (name === "label-rename") void Chat.saveLabelRenameModal();
     else if (name === "newchat") void Chat.submitNewChat();
     else if (name === "add-agent") void Hosts.saveAgentModal();
+    else if (name === "connect-host") void Hosts.submitConnectHostModal();
+    else if (name === "host-access-add-member") void Hosts.addHostMemberFromModal();
   });
 
   document.addEventListener("keydown", event => {
     const target = event.target as HTMLElement;
     if (event.key === "Escape") {
-      if (S.pairingModal || S.workspacesModal || S.logsModal || S.renameModal || S.labelRenameModal || S.deleteModal || S.deleteAgentModal || S.newChatModal || S.addAgentModal
+      if (S.pairingModal || S.connectHostModal || S.hostAccessModal || S.workspacesModal || S.logsModal || S.renameModal || S.labelRenameModal || S.deleteModal || S.deleteAgentModal || S.newChatModal || S.addAgentModal
         || S.createRoomModal || S.roomInviteModal || S.roomTaskModal || S.roomRenameModal || S.roomKnowledgeModal || S.roomTeamModal
         || S.portsModal || S.gitModal || S.handoffModal || S.guestModal) {
         closeModal();

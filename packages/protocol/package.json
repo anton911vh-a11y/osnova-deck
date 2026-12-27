@@ -1,5 +1,5 @@
 {
-  "name": "@agentdeck/protocol",
+  "name": "@osnova-deck/protocol",
   "version": "0.0.42",
   "private": true,
   "type": "module",
@@ -8,6 +8,10 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./qr": {
+      "types": "./src/qr.ts",
+      "default": "./src/qr.ts"
     }
   },
   "scripts": {

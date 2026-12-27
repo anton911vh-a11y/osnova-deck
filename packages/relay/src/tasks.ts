@@ -55,7 +55,7 @@ export class Tasks {
     return text;
   }
 
-  async create(hostId: string, agentId: string, tunnel: Tunnel, prompt: string, cwd?: string, model?: string) {
+  async create(hostId: string, agentId: string, tunnel: Tunnel, prompt: string, cwd?: string, model?: string, createdBy?: string) {
     const pending = this.creating.get(hostId) ?? { count: 0, earlyBytes: 0, early: [] };
     pending.count++;
     this.creating.set(hostId, pending);
@@ -69,7 +69,7 @@ export class Tasks {
       }
       this.store.update(data => {
         if (!data.hosts.some(host => host.id === hostId)) throw notFound();
-        data.tasks.push({ id, hostId, agentId, status: "running", startedAt: nowIso(), bytes: 0 });
+        data.tasks.push({ id, hostId, agentId, ...(createdBy ? { createdBy } : {}), status: "running", startedAt: nowIso(), bytes: 0 });
         data.tasks = retainHistory(data.tasks);
       });
       this.prune();

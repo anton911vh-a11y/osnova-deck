@@ -10,8 +10,8 @@ $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $RelayUrl = $Relay.Trim().TrimEnd("/")
-$FallbackBundleUrl = "https://github.com/anton911vh-a11y/agentdeck/releases/latest/download/agentdeck-host-windows.zip"
-$FallbackVersionUrl = "https://github.com/anton911vh-a11y/agentdeck/releases/latest/download/version.json"
+$FallbackBundleUrl = "https://github.com/anton911vh-a11y/osnova-deck/releases/latest/download/osnova-deck-host-windows.zip"
+$FallbackVersionUrl = "https://github.com/anton911vh-a11y/osnova-deck/releases/latest/download/version.json"
 
 function Get-NodeMajorVersion {
   try {
@@ -44,7 +44,7 @@ if ($nodeMajor -lt 22) {
 }
 
 $LocalHostPkg = if ($PSScriptRoot) { Join-Path $PSScriptRoot "..\apps\host-agent\package.json" } else { "" }
-$ExtractedEntry = if ($PSScriptRoot) { Join-Path $PSScriptRoot "bin\agentdeck-host.mjs" } else { "" }
+$ExtractedEntry = if ($PSScriptRoot) { Join-Path $PSScriptRoot "bin\osnova-deck-host.mjs" } else { "" }
 $ExtractedDist = if ($PSScriptRoot) { Join-Path $PSScriptRoot "dist\host-agent.mjs" } else { "" }
 
 if ($LocalHostPkg -and (Test-Path $LocalHostPkg)) {
@@ -55,30 +55,30 @@ if ($LocalHostPkg -and (Test-Path $LocalHostPkg)) {
     & npm install
     if ($LASTEXITCODE -ne 0) { throw "npm install failed" }
   }
-  Write-Host "Building AgentDeck host-agent..."
-  & npm run build -w @agentdeck/host-agent
+  Write-Host "Building OSnova-deck host-agent..."
+  & npm run build -w @osnova-deck/host-agent
   if ($LASTEXITCODE -ne 0) { throw "host-agent build failed" }
-  $EntryPoint = Join-Path $RepoRoot "apps\host-agent\bin\agentdeck-host.mjs"
+  $EntryPoint = Join-Path $RepoRoot "apps\host-agent\bin\osnova-deck-host.mjs"
 } else {
-  $InstallDir = Join-Path $env:LOCALAPPDATA "AgentDeck\host"
+  $InstallDir = Join-Path $env:LOCALAPPDATA "OSnova-deck\host"
   New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
   # Stop running scheduled task if upgrading in place
-  & schtasks.exe /End /TN "AgentDeckHost" 2>$null | Out-Null
+  & schtasks.exe /End /TN "OSnovaDeckHost" 2>$null | Out-Null
   Start-Sleep -Milliseconds 500
 
   if ($ExtractedEntry -and (Test-Path $ExtractedEntry) -and (Test-Path $ExtractedDist)) {
     $SourceDir = (Resolve-Path $PSScriptRoot).Path
     $TargetDir = (Resolve-Path $InstallDir).Path
     if ($SourceDir -ne $TargetDir) {
-      Write-Host "Copying standalone AgentDeck Host to $InstallDir..."
+      Write-Host "Copying standalone OSnova-deck Host to $InstallDir..."
       Copy-Item -Path (Join-Path $SourceDir "*") -Destination $InstallDir -Recurse -Force
     }
   } else {
-    $ZipPath = Join-Path $env:TEMP "agentdeck-host-windows.zip"
-    $PrimaryUrl = if ($BundleUrl) { $BundleUrl } elseif ($RelayUrl) { "$RelayUrl/download/agentdeck-host-windows.zip" } else { $FallbackBundleUrl }
+    $ZipPath = Join-Path $env:TEMP "osnova-deck-host-windows.zip"
+    $PrimaryUrl = if ($BundleUrl) { $BundleUrl } elseif ($RelayUrl) { "$RelayUrl/download/osnova-deck-host-windows.zip" } else { $FallbackBundleUrl }
     $VersionUrl = if ($BundleUrl) { "" } elseif ($RelayUrl) { "$RelayUrl/download/version.json" } else { $FallbackVersionUrl }
-    Write-Host "Downloading AgentDeck Host from $PrimaryUrl..."
+    Write-Host "Downloading OSnova-deck Host from $PrimaryUrl..."
     try {
       Invoke-WebRequest -UseBasicParsing -Uri $PrimaryUrl -OutFile $ZipPath -TimeoutSec 60
     } catch {
@@ -102,19 +102,19 @@ if ($LocalHostPkg -and (Test-Path $LocalHostPkg)) {
         if ($_.Exception.Message -like "*SHA-256 mismatch*") { throw }
       }
     }
-    Write-Host "Extracting AgentDeck Host to $InstallDir..."
+    Write-Host "Extracting OSnova-deck Host to $InstallDir..."
     Expand-Archive -Path $ZipPath -DestinationPath $InstallDir -Force
     Remove-Item -Path $ZipPath -Force -ErrorAction SilentlyContinue
   }
 
   Set-Location $InstallDir
-  $EntryPoint = Join-Path $InstallDir "bin\agentdeck-host.mjs"
+  $EntryPoint = Join-Path $InstallDir "bin\osnova-deck-host.mjs"
   if (-not (Test-Path $EntryPoint)) {
     throw "Installer package is incomplete: missing $EntryPoint"
   }
 }
 
-$AgentHome = if ($env:AGENTDECK_HOME) { $env:AGENTDECK_HOME } else { Join-Path $env:USERPROFILE ".agentdeck" }
+$AgentHome = if ($env:OSNOVA_DECK_HOME) { $env:OSNOVA_DECK_HOME } else { Join-Path $env:USERPROFILE ".osnova-deck" }
 $ConfigFile = Join-Path $AgentHome "config.json"
 
 if ($Code) {
@@ -135,5 +135,5 @@ Write-Host "Installing Windows background task (Task Scheduler)..."
 if ($LASTEXITCODE -ne 0) { throw "Service installation failed" }
 
 Write-Host ""
-Write-Host "AgentDeck Host is installed and running in the background!"
+Write-Host "OSnova-deck Host is installed and running in the background!"
 Write-Host "Status check: node `"$EntryPoint`" status"

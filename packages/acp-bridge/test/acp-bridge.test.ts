@@ -100,7 +100,7 @@ describe("ACP bridge", () => {
     expect(inspected).toMatchObject({
       initializeCount: 1, cwd: await realpath(cwd), env: "yes",
       calls: [{ method: "initialize", params: {
-        protocolVersion: 1, clientCapabilities: { terminal: true }, clientInfo: { name: "AgentDeck", version: "1.0.0" },
+        protocolVersion: 1, clientCapabilities: { terminal: true }, clientInfo: { name: "OSnova-deck", version: "1.0.0" },
       } }, { method: "fixture/inspect" }],
     });
 
@@ -198,7 +198,7 @@ describe("ACP bridge", () => {
   });
 
   it("queues a permission for a late attach and cancels an unanswered one", async () => {
-    const transcriptDir = await mkdtemp(join(tmpdir(), "agentdeck-permission-"));
+    const transcriptDir = await mkdtemp(join(tmpdir(), "osnova-deck-permission-"));
     dirs.push(transcriptDir);
     const instance = hub({ permissionTimeoutMs: 400, transcriptDir });
     const sessionId = await newSession(instance);
@@ -228,7 +228,7 @@ describe("ACP bridge", () => {
   });
 
   it("persists JSONL, paginates by sequence and continues after reopening a transcript", async () => {
-    const transcriptDir = await mkdtemp(join(tmpdir(), "agentdeck-acp-"));
+    const transcriptDir = await mkdtemp(join(tmpdir(), "osnova-deck-acp-"));
     dirs.push(transcriptDir);
     const cursorAtUpdate: Promise<number>[] = [];
     const instance = hub({ transcriptDir, onUpdate: (id) => {
@@ -335,7 +335,7 @@ describe("ACP bridge", () => {
     expect(instance.state).toBe("ready");
     await expect(instance.request("fixture/echo", { ok: true })).resolves.toMatchObject({ params: { ok: true } });
 
-    const missing = hub({ spec: { ...instance.spec, command: join(cwd, "agentdeck-no-such-agent") } });
+    const missing = hub({ spec: { ...instance.spec, command: join(cwd, "osnova-deck-no-such-agent") } });
     await expect(missing.start()).rejects.toBeInstanceOf(AcpProcessError);
     expect(missing.state).toBe("error");
   });
@@ -370,7 +370,7 @@ describe("ACP bridge", () => {
   });
 
   it("closes tracked sessions and escalates to SIGKILL for an agent that ignores SIGTERM", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "agentdeck-close-"));
+    const directory = await mkdtemp(join(tmpdir(), "osnova-deck-close-"));
     dirs.push(directory);
     const closeFile = join(directory, "closed");
     const instance = hub({}, ["--ignore-term"]);
@@ -417,7 +417,7 @@ describe("ACP bridge", () => {
   });
 
   it("unwraps Windows npm .cmd shims and quotes generic .cmd files for cmd.exe", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "agentdeck-winspawn-"));
+    const dir = await mkdtemp(join(tmpdir(), "osnova-deck-winspawn-"));
     dirs.push(dir);
     const jsTarget = join(dir, "cli.js");
     const npmCmd = join(dir, "codex.cmd");
@@ -479,10 +479,10 @@ describe("ACP bridge", () => {
     expect(isDangerousCommand("npm test", projectCwd)).toEqual({ dangerous: false, outsideProject: false });
 
     expect(isWithinCwd("/work/my-app/.ssh/id_rsa", projectCwd)).toBe(false);
-    expect(isWithinCwd("/work/my-app/.agentdeck/config.json", projectCwd)).toBe(false);
+    expect(isWithinCwd("/work/my-app/.osnova-deck/config.json", projectCwd)).toBe(false);
     expect(isWithinCwd("/work/my-app/.git/hooks/pre-commit", projectCwd)).toBe(false);
 
-    const symDir = await mkdtemp(join(tmpdir(), "agentdeck-sym-"));
+    const symDir = await mkdtemp(join(tmpdir(), "osnova-deck-sym-"));
     dirs.push(symDir);
     const projReal = join(symDir, "proj");
     const outsideReal = join(symDir, "outside");

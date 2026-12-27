@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "no
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type CmdFrame, type HostInfo, type TunnelFrame } from "@agentdeck/protocol";
+import { type CmdFrame, type HostInfo, type TunnelFrame } from "@osnova-deck/protocol";
 import { AcpManager } from "./acpManager.ts";
 import { AutoContinueManager } from "./chats/autoContinue.ts";
 import { AgentRegistry } from "./agentRegistry.ts";
@@ -28,7 +28,7 @@ async function run(config: HostConfig, home: string): Promise<void> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     const owner = Number(readFileSync(lock, "utf8"));
-    if (!owner || isAlive(owner)) throw new HostError("conflict", "AgentDeck host is already running");
+    if (!owner || isAlive(owner)) throw new HostError("conflict", "OSnova-deck host is already running");
     rmSync(lock);
     acquire();
   }
@@ -290,7 +290,7 @@ async function run(config: HostConfig, home: string): Promise<void> {
     await registry.initialize();
     if (closing) return;
     tunnel.start();
-    const parentPid = Number(process.env.AGENTDECK_PARENT_PID || "");
+    const parentPid = Number(process.env.OSNOVA_DECK_PARENT_PID || "");
     const check = setInterval(() => {
       try {
         const current = loadConfig(home);
@@ -323,11 +323,11 @@ async function run(config: HostConfig, home: string): Promise<void> {
   }
 }
 
-export async function main(args = process.argv.slice(2), entrypoint = fileURLToPath(new URL("../bin/agentdeck-host.mjs", import.meta.url))) {
+export async function main(args = process.argv.slice(2), entrypoint = fileURLToPath(new URL("../bin/osnova-deck-host.mjs", import.meta.url))) {
   try {
     await cli(args, entrypoint, run);
   } catch (error) {
-    const message = error instanceof HostError ? error.message : "AgentDeck host command failed";
+    const message = error instanceof HostError ? error.message : "OSnova-deck host command failed";
     process.stderr.write(message + "\n");
     process.exitCode = 1;
   }

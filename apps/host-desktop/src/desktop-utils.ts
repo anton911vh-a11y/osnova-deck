@@ -8,14 +8,14 @@ export function isCleartextAllowedHost(hostname: string): boolean {
 
 export function parseDeepLink(raw: string): PairLink | undefined {
   const value = raw.trim();
-  if (!value.toLowerCase().startsWith("agentdeck://")) return undefined;
+  if (!value.toLowerCase().startsWith("osnova-deck://")) return undefined;
   let url: URL;
   try {
     url = new URL(value);
   } catch {
     return undefined;
   }
-  if (url.protocol !== "agentdeck:") return undefined;
+  if (url.protocol !== "osnova-deck:") return undefined;
   const host = url.hostname.toLowerCase();
   const path = url.pathname.replace(/^\/+/, "").toLowerCase();
   if (host !== "pair" && path !== "pair") return undefined;
@@ -35,7 +35,7 @@ export function parseDeepLink(raw: string): PairLink | undefined {
 }
 
 export function findDeepLink(args: string[]): string | undefined {
-  return args.find(arg => arg.toLowerCase().startsWith("agentdeck://"));
+  return args.find(arg => arg.toLowerCase().startsWith("osnova-deck://"));
 }
 
 export function validateRelayUrl(raw: string): string | undefined {
@@ -78,10 +78,10 @@ export function linuxAutostartEntry(execPath: string, appPath: string, packaged:
     "[Desktop Entry]",
     "Type=Application",
     "Version=1.0",
-    "Name=AgentDeck Host",
-    "Comment=AgentDeck Host — удалённое управление AI-агентами на этом компьютере",
+    "Name=OSnova-deck Host",
+    "Comment=OSnova-deck Host — удалённое управление AI-агентами на этом компьютере",
     `Exec=${command}`,
-    "Icon=agentdeck-host",
+    "Icon=osnova-deck-host",
     "Terminal=false",
     "X-GNOME-Autostart-enabled=true",
     "Categories=Development;Utility;",

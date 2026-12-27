@@ -1,6 +1,6 @@
 :root {
   color-scheme: dark;
-  /* AgentDeck signature deep navy-blue palette (preserved) */
+  /* OSnova-deck signature deep navy-blue palette (preserved) */
   --bg: #080d19;
   --bg-2: #0b1222;
   --bg-elev: #0d1629;
@@ -160,7 +160,7 @@ label.field input, label.field textarea, label.field select { font-weight: 400; 
   color: #6ee7b7; border-radius: 10px; padding: 8px 12px; font-size: 12.5px; margin-bottom: 12px;
 }
 
-/* App Shell — Sleek T3 / Claude Code / Antigravity Chrome in AgentDeck Navy */
+/* App Shell — Sleek T3 / Claude Code / Antigravity Chrome in OSnova-deck Navy */
 .shell { display: grid; grid-template-columns: 214px 1fr; height: 100vh; background: var(--bg); }
 .sidebar {
   background: var(--bg-2);
@@ -859,3 +859,17 @@ pre.code-block {
 
 .task-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 2px; border-bottom: 1px solid var(--border-subtle); }
 .task-row:last-child { border-bottom: none; }
+
+.qr-box-center { display: flex; justify-content: center; margin: 10px 0 6px; }
+.qr-frame {
+  background: #ffffff; border-radius: 14px; padding: 10px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+.qr-frame svg { display: block; width: 176px; height: 176px; }
+.host-access-grid { display: grid; grid-template-columns: 220px 1fr; gap: 18px; align-items: start; }
+.host-access-qr { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.host-access-controls { min-width: 0; }
+@media (max-width: 720px) {
+  .host-access-grid { grid-template-columns: 1fr; }
+}

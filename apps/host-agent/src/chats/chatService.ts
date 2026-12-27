@@ -1,5 +1,5 @@
-import { isPermissionMode, parseLine } from "@agentdeck/acp-bridge";
-import { jsonRpcError, jsonRpcResult, nowIso, type JsonRpcRequest, type PermissionMode, type SubagentModelRef } from "@agentdeck/protocol";
+import { isPermissionMode, parseLine } from "@osnova-deck/acp-bridge";
+import { jsonRpcError, jsonRpcResult, nowIso, type JsonRpcRequest, type PermissionMode, type SubagentModelRef } from "@osnova-deck/protocol";
 import { HostError, optionalString, record, string } from "../util.ts";
 import { DshChats } from "./dshChats.ts";
 import { asArray, asRecord, asText, type ChatProvider, type CustomChatBackend } from "./types.ts";

@@ -49,7 +49,7 @@ const api = {
 const fields: Record<string, string> = {};
 Object.defineProperty(globalThis, "window", {
   configurable: true,
-  value: { agentdeck: api },
+  value: { osnovaDeck: api },
 });
 Object.defineProperty(globalThis, "document", {
   configurable: true,
@@ -274,7 +274,7 @@ test("room task actions, branding and placeholders are fixed", () => {
   expect(openMemberHtml).toContain('data-action="room-task-claim"');
 
   rooms.openInviteModal("room_1");
-  expect(rooms.roomInviteModalHtml()).toContain("AgentDeck");
+  expect(rooms.roomInviteModalHtml()).toContain("OSnova-deck");
   expect(rooms.roomInviteModalHtml()).not.toContain("MultiTool");
 
   rooms.openCreateRoomModal();

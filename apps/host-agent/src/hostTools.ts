@@ -4,7 +4,7 @@ import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, win32 } from "node:path";
 import { promisify } from "node:util";
-import type { GitSummaryResult, HostLogsResult, WorkspaceBrowseEntry, WorkspaceBrowseResult } from "@agentdeck/protocol";
+import type { GitSummaryResult, HostLogsResult, WorkspaceBrowseEntry, WorkspaceBrowseResult } from "@osnova-deck/protocol";
 import { HostError, isSensitivePath, validateCwd } from "./util.ts";
 
 const runExecFile = promisify(execFile);

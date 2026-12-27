@@ -58,7 +58,7 @@ async function testAgent(hostId: string, agentId: string, token: string) {
   });
   await new Promise<void>((resolve, reject) => { ws.once("open", resolve); ws.once("error", reject); });
   try {
-    const init = await send("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "agentdeck-chats-verify", version: "1.0.0" } });
+    const init = await send("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "osnova-deck-chats-verify", version: "1.0.0" } });
     if (init.error) throw new Error(agentId + " initialize: " + JSON.stringify(init.error));
     log(agentId + ": initialized " + (init.result?.agentInfo?.name ?? ""));
     const list = await send("x/chats/list", {});

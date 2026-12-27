@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
-  AdminUserSummary, AgentDraft, AttachedFile, AuthState, BootstrapData, ClientEvent, DesktopBridge, HealthInfo, HostLogs, HostSummary,
+  AdminUserSummary, AgentDraft, AttachedFile, AuthState, BootstrapData, ClientEvent, DesktopBridge, HealthInfo,
+  HostAccessInfo, HostAccessRole, HostConnectCode, HostLogs, HostSummary,
   LoginInput, PairingInfo, Room, RoomTeam, RoomTeamCatalog, TaskInfo, WorkspaceBrowseResult,
 } from "./shared.ts";
 
@@ -15,6 +16,20 @@ const bridge: DesktopBridge = {
   listHosts: () => ipcRenderer.invoke("hosts:list") as Promise<HostSummary[]>,
   listAdminUsers: () => ipcRenderer.invoke("admin:users") as Promise<AdminUserSummary[]>,
   createPairingCode: () => ipcRenderer.invoke("hosts:pairingCode") as Promise<PairingInfo>,
+  connectHostByCode: (code: string, hostId?: string) =>
+    ipcRenderer.invoke("hosts:connectByCode", code, hostId) as Promise<{ host: HostSummary; role: HostAccessRole; alreadyMember: boolean }>,
+  approveHostPairing: (code: string, multiUser?: boolean) =>
+    ipcRenderer.invoke("hosts:approvePairing", code, multiUser) as Promise<{ host: HostSummary }>,
+  getHostAccess: (hostId: string) =>
+    ipcRenderer.invoke("hosts:accessGet", hostId) as Promise<HostAccessInfo>,
+  setHostMultiUser: (hostId: string, multiUser: boolean) =>
+    ipcRenderer.invoke("hosts:accessSetMultiUser", hostId, multiUser) as Promise<{ access: HostAccessInfo; host?: HostSummary }>,
+  addHostMember: (hostId: string, userId: string) =>
+    ipcRenderer.invoke("hosts:accessAddMember", hostId, userId) as Promise<{ access: HostAccessInfo; host?: HostSummary }>,
+  removeHostMember: (hostId: string, userId: string) =>
+    ipcRenderer.invoke("hosts:accessRemoveMember", hostId, userId) as Promise<{ access?: HostAccessInfo; host?: HostSummary }>,
+  createHostConnectCode: (hostId: string) =>
+    ipcRenderer.invoke("hosts:connectCode", hostId) as Promise<HostConnectCode>,
   renameHost: (hostId: string, name: string) => ipcRenderer.invoke("hosts:rename", hostId, name) as Promise<void>,
   deleteHost: (hostId: string) => ipcRenderer.invoke("hosts:delete", hostId) as Promise<void>,
   getWorkspaces: (hostId: string) => ipcRenderer.invoke("hosts:workspaces", hostId) as Promise<string[]>,
@@ -156,4 +171,4 @@ const bridge: DesktopBridge = {
     ipcRenderer.invoke("guest:dismiss", linkId, reqId) as Promise<Record<string, unknown>>,
 };
 
-contextBridge.exposeInMainWorld("agentdeck", bridge);
+contextBridge.exposeInMainWorld("osnovaDeck", bridge);

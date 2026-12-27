@@ -1,6 +1,6 @@
-appId: com.agentdeck.client
-productName: AgentDeck Desktop
-copyright: Copyright © AgentDeck
+appId: com.osnovadeck.client
+productName: OSnova-deck Desktop
+copyright: Copyright © OSnova-deck
 afterPack: scripts/after-pack.cjs
 directories:
   output: release
@@ -16,10 +16,10 @@ npmRebuild: false
 publish:
   provider: github
   owner: anton911vh-a11y
-  repo: agentdeck
+  repo: osnova-deck
   channel: desktop
   releaseType: release
-artifactName: AgentDeck-Desktop-${version}-${os}-${arch}.${ext}
+artifactName: OSnova-deck-Desktop-${version}-${os}-${arch}.${ext}
 mac:
   category: public.app-category.productivity
   icon: build/icon.png
@@ -30,7 +30,7 @@ mac:
     - dmg
     - zip
   extendInfo:
-    NSHumanReadableCopyright: Copyright © AgentDeck
+    NSHumanReadableCopyright: Copyright © OSnova-deck
 win:
   icon: build/icon.png
   target:
@@ -41,18 +41,18 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: AgentDeck Desktop
-  artifactName: AgentDeck-Desktop-Setup-${version}-${arch}.${ext}
+  shortcutName: OSnova-deck Desktop
+  artifactName: OSnova-deck-Desktop-Setup-${version}-${arch}.${ext}
 linux:
   icon: build/icon.png
-  executableName: agentdeck-desktop
+  executableName: osnova-deck-desktop
   category: Network
-  maintainer: AgentDeck
-  synopsis: AgentDeck Desktop — управление удалёнными AI-агентами
+  maintainer: OSnova-deck
+  synopsis: OSnova-deck Desktop — управление удалёнными AI-агентами
   description: >
-    AgentDeck Desktop подключается к вашему Relay-серверу и позволяет управлять
+    OSnova-deck Desktop подключается к вашему Relay-серверу и позволяет управлять
     AI-агентами на удалённых компьютерах: чаты, разрешения, вложения, задачи и Web UI.
   target:
     - AppImage
     - deb
-  artifactName: AgentDeck-Desktop-${version}-${arch}.${ext}
+  artifactName: OSnova-deck-Desktop-${version}-${arch}.${ext}

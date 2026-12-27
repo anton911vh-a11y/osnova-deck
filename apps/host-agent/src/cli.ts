@@ -3,9 +3,10 @@ import { readFileSync } from "node:fs";
 import { hostname, release } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { nowIso, type PairingClaimRequest } from "@agentdeck/protocol";
+import { HOST_ID_HEADER, nowIso, type PairingClaimRequest } from "@osnova-deck/protocol";
+import { encodeQrMatrix } from "@osnova-deck/protocol/qr";
 import { discoverAgents, AgentRegistry } from "./agentRegistry.ts";
-import { agentDeckHome, defaultWorkspaces, loadConfig, readJson, removeConfig, saveConfig, type HostConfig } from "./config.ts";
+import { osnovaDeckHome, defaultWorkspaces, loadConfig, readJson, removeConfig, saveConfig, type HostConfig } from "./config.ts";
 import { installService, uninstallService } from "./service.ts";
 import { HostError, record, relayOrigin, string } from "./util.ts";
 
@@ -53,14 +54,75 @@ export function detectPlatform(
 }
 
 export const PLATFORM = detectPlatform();
-const VERSION = "0.0.40";
+const VERSION = "0.0.42";
 
-const usage = `agentdeck-host pair <CODE> --relay <URL> [--name <NAME>]
-agentdeck-host run
-agentdeck-host status
-agentdeck-host unpair
-agentdeck-host install-service [--start]
-agentdeck-host uninstall-service`;
+const usage = `osnova-deck-host pair <CODE> --relay <URL> [--name <NAME>]
+osnova-deck-host run
+osnova-deck-host status
+osnova-deck-host qr
+osnova-deck-host access
+osnova-deck-host multi-user <on|off>
+osnova-deck-host kick <USER_ID>
+osnova-deck-host unpair
+osnova-deck-host install-service [--start]
+osnova-deck-host uninstall-service`;
+
+export function renderTerminalQr(payload: string): string {
+  const { size, modules } = encodeQrMatrix(payload);
+  const margin = 4;
+  const total = size + margin * 2;
+  const dark = (x: number, y: number): boolean => {
+    const mx = x - margin;
+    const my = y - margin;
+    if (mx < 0 || my < 0 || mx >= size || my >= size) return false;
+    return modules[my * size + mx];
+  };
+  const lines: string[] = [];
+  for (let y = 0; y < total; y += 2) {
+    let line = "";
+    for (let x = 0; x < total; x++) {
+      const top = dark(x, y);
+      const bot = y + 1 < total ? dark(x, y + 1) : false;
+      // Invert for typical dark terminal backgrounds (light quiet zone = full block).
+      line += top && bot ? " " : top && !bot ? "▄" : !top && bot ? "▀" : "█";
+    }
+    lines.push(line);
+  }
+  return lines.join("\n");
+}
+
+async function hostSelfApi(
+  config: HostConfig,
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<Record<string, unknown>> {
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${config.hostToken}`,
+    [HOST_ID_HEADER]: config.hostId,
+  };
+  if (body !== undefined) headers["content-type"] = "application/json";
+  let response: Response;
+  try {
+    response = await fetch(new URL(path, config.relayUrl), {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch {
+    throw new HostError("host-offline", "Could not reach the relay server");
+  }
+  const text = await response.text();
+  const parsed = text ? record(JSON.parse(text)) : {};
+  if (!response.ok) {
+    const errObj = parsed.error && typeof parsed.error === "object" ? parsed.error as Record<string, unknown> : {};
+    const msg = typeof errObj.message === "string" && errObj.message ? errObj.message : `Relay request failed (HTTP ${response.status})`;
+    throw new HostError("bad-request", msg);
+  }
+  return parsed;
+}
 
 export function daemonStatusPath(home: string): string {
   return join(home, "status.json");
@@ -114,9 +176,9 @@ export async function cli(
     process.stdout.write(usage + "\n");
     return;
   }
-  const home = agentDeckHome();
+  const home = osnovaDeckHome();
   const output = (value: string) => process.stdout.write(value + "\n");
-  if (!(command === "pair" || command === "install-service") && args.length) {
+  if (!(command === "pair" || command === "install-service" || command === "multi-user" || command === "kick") && args.length) {
     throw new HostError("bad-request", usage);
   }
   switch (command) {
@@ -138,7 +200,7 @@ export async function cli(
     }
     case "run": {
       const config = loadConfig(home);
-      if (!config) throw new HostError("bad-request", "Host is not paired. Run agentdeck-host pair first.");
+      if (!config) throw new HostError("bad-request", "Host is not paired. Run osnova-deck-host pair first.");
       await run(config, home);
       break;
     }
@@ -161,6 +223,44 @@ export async function cli(
         version: config.version, allowedWorkspaces: config.allowedWorkspaces,
         tunnel: running ? snapshot?.tunnel : "offline", agents: summary,
       }, null, 2).replaceAll(config.hostToken, "[redacted]"));
+      break;
+    }
+    case "qr": {
+      const config = loadConfig(home);
+      if (!config) throw new HostError("bad-request", "Host is not paired. Run osnova-deck-host pair first.");
+      const data = await hostSelfApi(config, "POST", "/v1/host/connect-code", {});
+      const connectUrl = string(data.connectUrl, "connectUrl");
+      const code = string(data.code, "code");
+      const multi = data.multiUser === true ? "ON" : "OFF";
+      output(renderTerminalQr(connectUrl));
+      output(`\nCode: ${code}\nURL:  ${connectUrl}\nMulti-user mode: ${multi}`);
+      break;
+    }
+    case "access": {
+      const config = loadConfig(home);
+      if (!config) throw new HostError("bad-request", "Host is not paired. Run osnova-deck-host pair first.");
+      const data = await hostSelfApi(config, "GET", "/v1/host/access");
+      output(JSON.stringify(data.access ?? data, null, 2));
+      break;
+    }
+    case "multi-user": {
+      if (args.length !== 1 || (args[0] !== "on" && args[0] !== "off")) {
+        throw new HostError("bad-request", "Usage: osnova-deck-host multi-user <on|off>");
+      }
+      const config = loadConfig(home);
+      if (!config) throw new HostError("bad-request", "Host is not paired. Run osnova-deck-host pair first.");
+      const data = await hostSelfApi(config, "PATCH", "/v1/host/access", { multiUser: args[0] === "on" });
+      output(JSON.stringify(data.access ?? data, null, 2));
+      break;
+    }
+    case "kick": {
+      if (args.length !== 1 || !args[0].trim()) {
+        throw new HostError("bad-request", "Usage: osnova-deck-host kick <USER_ID>");
+      }
+      const config = loadConfig(home);
+      if (!config) throw new HostError("bad-request", "Host is not paired. Run osnova-deck-host pair first.");
+      const data = await hostSelfApi(config, "DELETE", `/v1/host/access/members/${encodeURIComponent(args[0].trim())}`);
+      output(JSON.stringify(data.access ?? data, null, 2));
       break;
     }
     case "unpair":

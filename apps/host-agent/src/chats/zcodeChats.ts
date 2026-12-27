@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import type { Logger } from "@agentdeck/acp-bridge";
+import type { Logger } from "@osnova-deck/acp-bridge";
 import {
   HARNESS_MODEL_CATALOG,
   type AcpInitializeResult,
@@ -13,8 +13,8 @@ import {
   type ChatSummary,
   type PermissionMode,
   type SubagentSettings,
-} from "@agentdeck/protocol";
-import { agentDeckHome, loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "../config.ts";
+} from "@osnova-deck/protocol";
+import { osnovaDeckHome, loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "../config.ts";
 import { detached, prepareSpawn, stopChild } from "../util.ts";
 import { stageAttachments } from "./attachments.ts";
 import {
@@ -95,7 +95,7 @@ function extractTextFromZcodeJsonLine(line: string): { text?: string; sessionId?
 
 /**
  * Full chat backend for ZCode CLI (`zcode --prompt ... --resume ... --mode ... --json`).
- * Persists conversation history in `~/.agentdeck/zcode-sessions.json` so chats,
+ * Persists conversation history in `~/.osnova-deck/zcode-sessions.json` so chats,
  * titles, model selection, permission modes, attachments and branches work
  * uniformly across Android and Desktop.
  */
@@ -111,7 +111,7 @@ export class ZCodeChats implements CustomChatBackend {
     private readonly opts: ZCodeChatsOptions,
     private readonly emitUpdate: UpdateCallback,
   ) {
-    this.deckHome = opts.deckHome ?? agentDeckHome();
+    this.deckHome = opts.deckHome ?? osnovaDeckHome();
     this.file = join(this.deckHome, "zcode-sessions.json");
     this.load();
   }

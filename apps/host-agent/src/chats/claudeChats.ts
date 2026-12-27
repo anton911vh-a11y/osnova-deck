@@ -9,9 +9,9 @@ import { createInterface } from "node:readline";
 import type {
   AcpInitializeResult, ChatBranchRequest, ChatImageAttachment, ChatMessage, ChatNewRequest, ChatOpenResult,
   ChatSummary, ChatToolCall, PermissionMode, SubagentSettings,
-} from "@agentdeck/protocol";
-import type { Logger } from "@agentdeck/acp-bridge";
-import { agentDeckHome, loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "../config.ts";
+} from "@osnova-deck/protocol";
+import type { Logger } from "@osnova-deck/acp-bridge";
+import { osnovaDeckHome, loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "../config.ts";
 import { detached, prepareSpawn, stopChild } from "../util.ts";
 import { stageAttachments, uploadsDir } from "./attachments.ts";
 import {
@@ -220,7 +220,7 @@ export class ClaudeChats implements CustomChatBackend {
     private readonly update: UpdateCallback,
   ) {
     this.claudeHome = opts.claudeHome || process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
-    this.deckHome = opts.deckHome || agentDeckHome();
+    this.deckHome = opts.deckHome || osnovaDeckHome();
   }
 
   private savedDefaults(): Omit<ClaudeSessionPref, "cwd"> {

@@ -2,7 +2,8 @@ import WebSocket from "ws";
 import type { ProfileStore, SessionTokens } from "./store.ts";
 import type {
   AdminUserSummary,
-  AgentDraft, AgentInfo, AuthState, ChatOpenResult, ChatSummary, ClientEvent, HealthInfo, HostLogs, HostSummary,
+  AgentDraft, AgentInfo, AuthState, ChatOpenResult, ChatSummary, ClientEvent, HealthInfo, HostAccessInfo,
+  HostAccessRole, HostConnectCode, HostLogs, HostSummary,
   PairingInfo, Room, RoomEvent, RoomInvitationView, RoomKnowledgeDocument, RoomMessage, RoomTeam, RoomTeamCatalog,
   TaskInfo, User, WorkspaceBrowseResult,
 } from "./shared.ts";
@@ -42,7 +43,7 @@ function parseCookieHeader(response: Response): string | undefined {
     ? headers.getSetCookie()
     : (response.headers.get("set-cookie") ? [response.headers.get("set-cookie")!] : []);
   for (const header of list) {
-    const match = /(?:^|,\s*)ad_sess=([^;]+)/.exec(header);
+    const match = /(?:^|,\s*)od_sess=([^;]+)/.exec(header);
     if (match) return match[1];
   }
   return undefined;
@@ -193,7 +194,7 @@ export class RelayClient {
     if (response.status >= 400) throw errorFromResponse(response);
     return {
       ok: response.body.ok === true,
-      name: String(response.body.name ?? "AgentDeck Relay"),
+      name: String(response.body.name ?? "OSnova-deck Relay"),
       version: String(response.body.version ?? ""),
       appVersion: String(response.body.appVersion ?? ""),
       time: typeof response.body.time === "string" ? response.body.time : undefined,
@@ -401,6 +402,72 @@ export class RelayClient {
       hostCommandHint: typeof data.hostCommandHint === "string" ? data.hostCommandHint : undefined,
       origin: this.origin,
     };
+  }
+
+  async connectHostByCode(code: string, hostId?: string): Promise<{ host: HostSummary; role: HostAccessRole; alreadyMember: boolean }> {
+    const clean = code.trim().toUpperCase();
+    if (!clean) throw new RelayError(400, "Укажите код подключения");
+    const data = await this.request("POST", "/v1/hosts/connect", {
+      code: clean,
+      ...(hostId?.trim() ? { hostId: hostId.trim() } : {}),
+    });
+    return {
+      host: data.host as HostSummary,
+      role: data.role === "owner" ? "owner" : "collaborator",
+      alreadyMember: data.alreadyMember === true,
+    };
+  }
+
+  async approveHostPairing(code: string, multiUser = false): Promise<{ host: HostSummary }> {
+    const clean = code.trim().toUpperCase();
+    if (!clean) throw new RelayError(400, "Укажите код привязки");
+    const data = await this.request("POST", "/v1/pairing/host-sessions/approve", {
+      code: clean,
+      multiUser: Boolean(multiUser),
+    });
+    return { host: data.host as HostSummary };
+  }
+
+  async getHostAccess(hostId: string): Promise<HostAccessInfo> {
+    const data = await this.request("GET", `/v1/hosts/${encodeURIComponent(hostId)}/access`);
+    return data.access as HostAccessInfo;
+  }
+
+  async setHostMultiUser(hostId: string, multiUser: boolean): Promise<{ access: HostAccessInfo; host?: HostSummary }> {
+    const data = await this.request("PATCH", `/v1/hosts/${encodeURIComponent(hostId)}/access`, {
+      multiUser: Boolean(multiUser),
+    });
+    return {
+      access: data.access as HostAccessInfo,
+      ...(data.host ? { host: data.host as HostSummary } : {}),
+    };
+  }
+
+  async addHostMember(hostId: string, userId: string): Promise<{ access: HostAccessInfo; host?: HostSummary }> {
+    const clean = userId.trim();
+    if (!clean) throw new RelayError(400, "Укажите email или ID пользователя");
+    const data = await this.request("POST", `/v1/hosts/${encodeURIComponent(hostId)}/access/members`, {
+      userId: clean,
+    });
+    return {
+      access: data.access as HostAccessInfo,
+      ...(data.host ? { host: data.host as HostSummary } : {}),
+    };
+  }
+
+  async removeHostMember(hostId: string, userId: string): Promise<{ access?: HostAccessInfo; host?: HostSummary }> {
+    const clean = userId.trim();
+    if (!clean) throw new RelayError(400, "Укажите ID пользователя");
+    const data = await this.request("DELETE", `/v1/hosts/${encodeURIComponent(hostId)}/access/members/${encodeURIComponent(clean)}`);
+    return {
+      ...(data.access ? { access: data.access as HostAccessInfo } : {}),
+      ...(data.host ? { host: data.host as HostSummary } : {}),
+    };
+  }
+
+  async createHostConnectCode(hostId: string): Promise<HostConnectCode> {
+    const data = await this.request("POST", `/v1/hosts/${encodeURIComponent(hostId)}/connect-code`, {});
+    return data as unknown as HostConnectCode;
   }
 
   async renameHost(hostId: string, name: string): Promise<void> {

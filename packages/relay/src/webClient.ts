@@ -17,8 +17,8 @@ export const PWA_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 </svg>`;
 
 export const PWA_MANIFEST = JSON.stringify({
-  name: "AgentDeck",
-  short_name: "AgentDeck",
+  name: "OSnova-deck",
+  short_name: "OSnova-deck",
   start_url: "/",
   display: "standalone",
   background_color: "#0C1733",
@@ -38,7 +38,7 @@ export const WEB_CLIENT_HTML = `<!doctype html>
 <meta name="theme-color" content="#0C1733" />
 <link rel="icon" type="image/svg+xml" href="/icon.svg" />
 <link rel="manifest" href="/manifest.webmanifest" />
-<title>AgentDeck</title>
+<title>OSnova-deck</title>
 <style>
 :root{color-scheme:dark;--bg:#0F0F10;--card:#18191E;--line:#262832;--text:#F3F4F6;--muted:#8C91A0;--accent:#91A9FF;--ok:#34D399;--warn:#FBBF24;--err:#F87171}
 *{box-sizing:border-box}html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:15px/1.45 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif}
@@ -85,7 +85,8 @@ input[type=text],input[type=password],input[type=email]{width:100%;background:va
 </html>`;
 
 export const WEB_CLIENT_JS = `if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js').catch(() => {}); }
-const TOKEN_KEY = 'ad_tokens';
+const TOKEN_KEY = 'od_tokens';
+const LEGACY_TOKEN_KEY = 'ad_tokens';
 const S = {
   mode: 'chats',
   user: null, accessToken: '', refreshToken: '', hosts: [], hostId: '', agentId: '',
@@ -93,7 +94,85 @@ const S = {
   rooms: [], invitations: [], activeRoom: null, roomTab: 'chat', roomTasks: [], roomKnowledge: [],
   roomMessages: [], roomEvents: [], roomWs: null, kbDoc: null, showCreateRoom: false,
   ws: null, rpcId: 0, pending: new Map(), busy: false, prompting: false, err: '',
+  pendingQr: null, qrNotice: '', pairMultiUser: false,
+  showCodeConnect: false, connectInput: '', connectMultiUser: false,
+  showHostAccess: false, hostAccess: null, hostConnectCode: null, hostMemberInput: '',
 };
+
+function readInitialQr() {
+  try {
+    const q = new URLSearchParams(location.search);
+    const code = (q.get('code') || '').trim().toUpperCase();
+    const pair = (q.get('pair') || '').trim().toUpperCase();
+    const host = (q.get('host') || '').trim();
+    if (code) S.pendingQr = { kind: 'connect', code, host };
+    else if (pair) S.pendingQr = { kind: 'pair', code: pair };
+  } catch {}
+}
+
+function qrAppDeepLink() {
+  if (!S.pendingQr) return '';
+  const key = S.pendingQr.kind === 'pair' ? 'pair' : 'code';
+  return 'osnova-deck://connect?relay=' + encodeURIComponent(location.origin)
+    + '&' + key + '=' + encodeURIComponent(S.pendingQr.code)
+    + (S.pendingQr.host ? '&host=' + encodeURIComponent(S.pendingQr.host) : '');
+}
+
+function clearQrQueryFromUrl() {
+  try {
+    if (location.pathname === '/connect' || location.search) history.replaceState(null, '', '/');
+  } catch {}
+}
+
+function parseWebConnectInput(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return null;
+  if (/^(?:https?:\\/\\/|osnova-deck:\\/\\/)/i.test(trimmed)) {
+    try {
+      const url = new URL(trimmed);
+      const code = (url.searchParams.get('code') || '').trim().toUpperCase();
+      const pair = (url.searchParams.get('pair') || '').trim().toUpperCase();
+      const host = (url.searchParams.get('host') || '').trim();
+      if (pair) return { kind: 'pair', code: pair };
+      if (code) return { kind: 'connect', code, host };
+      return null;
+    } catch {
+      return null;
+    }
+  }
+  return { kind: 'connect', code: trimmed.toUpperCase(), host: '' };
+}
+
+async function loadWebHostAccess(withCode = true) {
+  if (!S.hostId) return;
+  const hostId = encodeURIComponent(S.hostId);
+  const acc = await api('/v1/hosts/' + hostId + '/access');
+  S.hostAccess = acc.access || null;
+  if (withCode) {
+    S.hostConnectCode = await api('/v1/hosts/' + hostId + '/connect-code', 'POST', {});
+  }
+}
+
+async function applyPendingQrConnect() {
+  if (!S.pendingQr || !S.user || S.pendingQr.kind !== 'connect') return;
+  const { code, host } = S.pendingQr;
+  S.pendingQr = null;
+  clearQrQueryFromUrl();
+  try {
+    const res = await api('/v1/hosts/connect', 'POST', { code, ...(host ? { hostId: host } : {}) });
+    const h = await api('/v1/hosts'); S.hosts = h.hosts || [];
+    const target = S.hosts.find(x => x.id === res.host?.id) || S.hosts[0];
+    if (target) {
+      S.hostId = target.id;
+      const a = (target.agents || []).find(x => x.capabilities?.chat);
+      S.agentId = a ? a.id : '';
+    }
+    S.qrNotice = 'Подключено к компьютеру «' + (res.host?.name || target?.name || 'ПК') + '»';
+    S.err = '';
+  } catch (e) {
+    S.err = e.message || 'Не удалось подключиться по QR-коду';
+  }
+}
 const el = id => document.getElementById(id);
 
 function esc(s) {
@@ -102,7 +181,8 @@ function esc(s) {
 
 function loadTokens() {
   try {
-    const saved = JSON.parse(sessionStorage.getItem(TOKEN_KEY) || 'null');
+    const raw = sessionStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(LEGACY_TOKEN_KEY) || 'null';
+    const saved = JSON.parse(raw);
     if (saved && typeof saved.accessToken === 'string') S.accessToken = saved.accessToken;
     if (saved && typeof saved.refreshToken === 'string') S.refreshToken = saved.refreshToken;
   } catch {}
@@ -112,6 +192,7 @@ function saveTokens(accessToken, refreshToken) {
   S.accessToken = accessToken || '';
   S.refreshToken = refreshToken || '';
   try {
+    sessionStorage.removeItem(LEGACY_TOKEN_KEY);
     if (S.accessToken || S.refreshToken) {
       sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ accessToken: S.accessToken, refreshToken: S.refreshToken }));
     } else {
@@ -180,7 +261,7 @@ function connectWs() {
   ws.onopen = async () => {
     if (S.ws !== ws) return;
     try {
-      await rpc('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'agentdeck-pwa', version: '1.0' } });
+      await rpc('initialize', { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'osnova-deck-pwa', version: '1.0' } });
       if (S.ws !== ws) return;
       const [listRes, optRes, permRes] = await Promise.all([
         rpc('x/chats/list', {}),
@@ -377,12 +458,18 @@ function renderRoomsView() {
 }
 
 async function boot() {
+  if (!S.pendingQr) readInitialQr();
   loadTokens();
   try {
     const me = await api('/v1/me'); S.user = me.user;
-    const h = await api('/v1/hosts'); S.hosts = h.hosts || [];
-    const online = S.hosts.find(x => x.online) || S.hosts[0];
-    if (online) { S.hostId = online.id; const a = online.agents.find(x => x.capabilities?.chat); if (a) S.agentId = a.id; }
+    if (S.pendingQr && S.pendingQr.kind === 'connect') {
+      await applyPendingQrConnect();
+    }
+    if (!S.hosts.length) {
+      const h = await api('/v1/hosts'); S.hosts = h.hosts || [];
+      const online = S.hosts.find(x => x.online) || S.hosts[0];
+      if (online && !S.hostId) { S.hostId = online.id; const a = online.agents.find(x => x.capabilities?.chat); if (a) S.agentId = a.id; }
+    }
     connectWs();
   } catch { S.user = null; }
   render();
@@ -526,7 +613,14 @@ function attachFiles(files) {
 function render() {
   const root = el('app');
   if (!S.user) {
-    root.innerHTML = '<div class="main" style="justify-content:center;max-width:400px;margin:0 auto;width:100%"><div class="card"><h2>AgentDeck</h2><p class="muted">Войдите, чтобы управлять агентами на Mac и Windows</p>'
+    const qrCard = S.pendingQr
+      ? '<div class="card" style="border-color:var(--accent)"><b>Подключение компьютера по QR-коду</b>'
+        + '<p class="muted" style="margin:6px 0">Код: <b>' + esc(S.pendingQr.code) + '</b>. Войдите в аккаунт ниже или откройте ссылку в мобильном приложении.</p>'
+        + '<a class="btn primary" style="display:inline-block;text-decoration:none" href="' + esc(qrAppDeepLink()) + '">Открыть в приложении OSnova-deck</a></div>'
+      : '';
+    root.innerHTML = '<div class="main" style="justify-content:center;max-width:400px;margin:0 auto;width:100%">'
+      + qrCard
+      + '<div class="card"><h2>OSnova-deck</h2><p class="muted">Войдите, чтобы управлять агентами на Mac и Windows</p>'
       + (S.err ? '<p style="color:var(--err)">' + esc(S.err) + '</p>' : '')
       + '<div style="display:flex;flex-direction:column;gap:8px"><input id="em" type="email" placeholder="Email" /><input id="pw" type="password" placeholder="Пароль" /><button class="btn primary" data-action="login">Войти</button></div></div></div>';
     return;
@@ -542,9 +636,41 @@ function render() {
   }
   const host = S.hosts.find(x => x.id === S.hostId);
   const agents = (host?.agents || []).filter(a => a.capabilities?.chat);
-  const hostOpts = S.hosts.map(h => '<option value="' + esc(h.id) + '"' + (h.id === S.hostId ? ' selected' : '') + '>' + esc((h.online ? '🟢 ' : '⚫ ') + h.name) + '</option>').join('');
+  const hostOpts = S.hosts.map(h => '<option value="' + esc(h.id) + '"' + (h.id === S.hostId ? ' selected' : '') + '>' + esc((h.online ? '🟢 ' : '⚫ ') + h.name + (h.accessRole === 'collaborator' ? ' (общий)' : '')) + '</option>').join('');
   const agentOpts = agents.map(a => '<option value="' + esc(a.id) + '"' + (a.id === S.agentId ? ' selected' : '') + '>' + esc(a.name) + '</option>').join('');
   let body = '';
+  if (S.pendingQr && S.pendingQr.kind === 'pair') {
+    body += '<div class="card" style="border-color:var(--accent)"><b>Привязка нового компьютера по QR-коду</b>'
+      + '<p class="muted" style="margin:6px 0">Код сессии: <b>' + esc(S.pendingQr.code) + '</b>. Подтвердите привязку этого ПК к вашему аккаунту.</p>'
+      + '<label class="row" style="margin-bottom:8px;cursor:pointer"><input type="checkbox" data-change="qr-pair-multi" ' + (S.pairMultiUser ? 'checked' : '') + ' /> <span>Сразу включить многопользовательский режим</span></label>'
+      + '<div class="row"><button class="btn primary" data-action="approve-qr-pair">Подключить компьютер</button>'
+      + '<a class="btn" style="text-decoration:none" href="' + esc(qrAppDeepLink()) + '">Открыть в приложении</a>'
+      + '<button class="btn" data-action="dismiss-qr-pair">Отмена</button></div></div>';
+  }
+  if (S.qrNotice) {
+    body += '<div class="card" style="border-color:#1E4D45;color:#5EEAD4">' + esc(S.qrNotice) + ' <button class="btn inline-x" data-action="dismiss-qr-notice">×</button></div>';
+  }
+  if (S.showCodeConnect) {
+    body += '<div class="card" style="border-color:var(--accent);display:flex;flex-direction:column;gap:8px">'
+      + '<div class="row"><b>Подключение к компьютеру по коду</b><span class="grow"></span><button class="btn inline-x" data-action="web-connect-toggle">×</button></div>'
+      + '<input id="wcCode" type="text" placeholder="Код (7K4M-9Q2P) или ссылка из QR" value="' + esc(S.connectInput) + '" />'
+      + '<label class="row" style="cursor:pointer"><input type="checkbox" data-change="wc-multi" ' + (S.connectMultiUser ? 'checked' : '') + ' /> <span class="muted">При привязке нового ПК сразу включить многопользовательский режим</span></label>'
+      + '<div class="row"><button class="btn primary" data-action="web-connect-submit">Подключиться</button><button class="btn" data-action="web-connect-toggle">Отмена</button></div></div>';
+  }
+  if (S.showHostAccess && host && host.accessRole !== 'collaborator') {
+    const acc = S.hostAccess;
+    const cc = S.hostConnectCode;
+    const members = acc?.members || [];
+    body += '<div class="card" style="border-color:var(--accent);display:flex;flex-direction:column;gap:8px">'
+      + '<div class="row"><b>Доступ и код подключения · ' + esc(host.name) + '</b><span class="grow"></span><button class="btn" data-action="web-access-rotate">Новый код</button><button class="btn inline-x" data-action="web-access-toggle">×</button></div>'
+      + '<label class="row" style="cursor:pointer"><input type="checkbox" data-change="wa-multi" ' + (acc?.multiUser ? 'checked' : '') + ' /> <span>Многопользовательский режим</span></label>'
+      + (cc ? '<div class="row"><span class="pill">Код: <b>' + esc(cc.code) + '</b></span><span class="muted" style="word-break:break-all">' + esc(cc.connectUrl) + '</span></div>' : '')
+      + '<div class="row"><input id="waMember" type="text" style="flex:1;min-width:160px" placeholder="Email или ID пользователя" value="' + esc(S.hostMemberInput) + '" /><button class="btn primary" data-action="web-access-add">Добавить</button></div>'
+      + (members.length
+        ? members.map(m => '<div class="row"><span class="grow"><b>' + esc(m.displayName || m.email || m.userId) + '</b> <span class="muted">' + esc(m.email || '') + '</span></span><button class="btn danger" data-action="web-access-kick" data-user="' + esc(m.userId) + '">Отключить</button></div>').join('')
+        : '<div class="muted">Пока подключён только владелец.</div>')
+      + '</div>';
+  }
   if (S.quota && S.quota.exhausted) {
     const resetText = S.quota.resetsAt
       ? new Date(S.quota.resetsAt).toLocaleString('ru-RU', { hour: '2-digit', minute: '2-digit', day: 'numeric', month: 'short' })
@@ -600,6 +726,8 @@ function render() {
     + '<button class="btn" data-action="mode-rooms">Комнаты</button>'
     + '<select data-change="host-select">' + hostOpts + '</select>'
     + '<select data-change="agent-select">' + agentOpts + '</select>'
+    + '<button class="btn" data-action="web-connect-toggle" title="Подключиться к ПК по коду или ссылке QR">Код ПК</button>'
+    + (host && host.accessRole !== 'collaborator' ? '<button class="btn" data-action="web-access-toggle" title="Многопользовательский доступ и код подключения">Доступ</button>' : '')
     + '<div class="grow"></div>'
     + (S.quota && ((S.quota.windows && S.quota.windows.length) || S.quota.creditsBalance)
       ? '<span class="pill"' + (S.quota.exhausted ? ' style="border-color:#5E272A;color:var(--err)"' : (S.quota.creditsBalance && !(S.quota.windows && S.quota.windows.length) ? ' style="border-color:#1E4D45;color:#5EEAD4"' : '')) + ' title="' + esc(S.quota.summary || '') + '">'
@@ -641,6 +769,107 @@ appRoot.addEventListener('click', async ev => {
         saveTokens(d.accessToken, d.refreshToken);
         S.err = '';
         await boot();
+        break;
+      }
+      case 'approve-qr-pair': {
+        if (!S.pendingQr || S.pendingQr.kind !== 'pair') break;
+        const code = S.pendingQr.code;
+        const res = await api('/v1/pairing/host-sessions/approve', 'POST', { code, multiUser: S.pairMultiUser });
+        S.pendingQr = null;
+        clearQrQueryFromUrl();
+        const h = await api('/v1/hosts'); S.hosts = h.hosts || [];
+        if (res.host?.id) {
+          S.hostId = res.host.id;
+          const a = (res.host.agents || []).find(x => x.capabilities?.chat);
+          S.agentId = a ? a.id : '';
+        }
+        S.qrNotice = 'Компьютер «' + (res.host?.name || 'ПК') + '» привязан и скоро появится в сети';
+        S.err = '';
+        connectWs();
+        render();
+        break;
+      }
+      case 'dismiss-qr-pair':
+        S.pendingQr = null;
+        clearQrQueryFromUrl();
+        render();
+        break;
+      case 'dismiss-qr-notice':
+        S.qrNotice = '';
+        render();
+        break;
+      case 'web-connect-toggle':
+        S.showCodeConnect = !S.showCodeConnect;
+        if (S.showCodeConnect) S.showHostAccess = false;
+        render();
+        break;
+      case 'web-connect-submit': {
+        const raw = el('wcCode')?.value ?? S.connectInput;
+        S.connectInput = raw;
+        const parsed = parseWebConnectInput(raw);
+        if (!parsed) throw new Error('Введите код (7K4M-9Q2P) или ссылку из QR-кода');
+        let res;
+        if (parsed.kind === 'pair') {
+          res = await api('/v1/pairing/host-sessions/approve', 'POST', { code: parsed.code, multiUser: S.connectMultiUser });
+          S.qrNotice = 'Компьютер «' + (res.host?.name || 'ПК') + '» привязан';
+        } else {
+          try {
+            res = await api('/v1/hosts/connect', 'POST', { code: parsed.code, ...(parsed.host ? { hostId: parsed.host } : {}) });
+            S.qrNotice = 'Подключено к компьютеру «' + (res.host?.name || 'ПК') + '»';
+          } catch (connectErr) {
+            if (!parsed.host && /не найден|истёк|404|invalid-code/i.test(String(connectErr?.message || ''))) {
+              res = await api('/v1/pairing/host-sessions/approve', 'POST', { code: parsed.code, multiUser: S.connectMultiUser });
+              S.qrNotice = 'Компьютер «' + (res.host?.name || 'ПК') + '» привязан';
+            } else {
+              throw connectErr;
+            }
+          }
+        }
+        S.showCodeConnect = false;
+        S.connectInput = '';
+        const h = await api('/v1/hosts'); S.hosts = h.hosts || [];
+        if (res.host?.id) {
+          S.hostId = res.host.id;
+          const a = (res.host.agents || []).find(x => x.capabilities?.chat);
+          S.agentId = a ? a.id : '';
+        }
+        S.err = '';
+        connectWs();
+        render();
+        break;
+      }
+      case 'web-access-toggle':
+        S.showHostAccess = !S.showHostAccess;
+        if (S.showHostAccess) {
+          S.showCodeConnect = false;
+          await loadWebHostAccess(true);
+        }
+        render();
+        break;
+      case 'web-access-rotate':
+        if (S.hostId) {
+          S.hostConnectCode = await api('/v1/hosts/' + encodeURIComponent(S.hostId) + '/connect-code', 'POST', {});
+          render();
+        }
+        break;
+      case 'web-access-add': {
+        const userId = (el('waMember')?.value || S.hostMemberInput || '').trim();
+        if (!S.hostId || !userId) throw new Error('Введите email или ID пользователя');
+        const res = await api('/v1/hosts/' + encodeURIComponent(S.hostId) + '/access/members', 'POST', { userId });
+        S.hostAccess = res.access || S.hostAccess;
+        S.hostMemberInput = '';
+        const h = await api('/v1/hosts'); S.hosts = h.hosts || [];
+        render();
+        break;
+      }
+      case 'web-access-kick': {
+        const uid = target.getAttribute('data-user');
+        if (S.hostId && uid) {
+          const res = await api('/v1/hosts/' + encodeURIComponent(S.hostId) + '/access/members/' + encodeURIComponent(uid), 'DELETE');
+          if (res.access) S.hostAccess = res.access;
+          const h = await api('/v1/hosts'); S.hosts = h.hosts || [];
+          render();
+        }
         break;
       }
       case 'back-list':
@@ -873,6 +1102,20 @@ appRoot.addEventListener('change', async ev => {
       }
       case 'attach-files':
         if (target.files) attachFiles(target.files);
+        break;
+      case 'qr-pair-multi':
+        S.pairMultiUser = Boolean(target.checked);
+        break;
+      case 'wc-multi':
+        S.connectMultiUser = Boolean(target.checked);
+        break;
+      case 'wa-multi':
+        if (S.hostId) {
+          const res = await api('/v1/hosts/' + encodeURIComponent(S.hostId) + '/access', 'PATCH', { multiUser: Boolean(target.checked) });
+          S.hostAccess = res.access || S.hostAccess;
+          const h = await api('/v1/hosts'); S.hosts = h.hosts || [];
+          render();
+        }
         break;
     }
   } catch (e) {

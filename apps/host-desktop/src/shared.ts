@@ -1,4 +1,6 @@
-import type { AgentCapabilities, AgentInfo } from "@agentdeck/protocol";
+import type { AgentCapabilities, AgentInfo, HostAccessInfo, HostConnectCode, HostMember } from "@osnova-deck/protocol";
+
+export type { HostAccessInfo, HostConnectCode, HostMember };
 
 export type TunnelState = "online" | "connecting" | "offline" | "stopped" | "starting";
 
@@ -74,7 +76,47 @@ export interface SettingsInput {
   minimizeToTray?: boolean;
 }
 
-export interface AgentDeckBridge {
+export interface AccessResult {
+  ok: boolean;
+  access?: HostAccessInfo;
+  error?: string;
+}
+
+export interface ConnectCodeResult {
+  ok: boolean;
+  connect?: HostConnectCode;
+  error?: string;
+}
+
+export interface QrPairingStartInput {
+  relay: string;
+  name: string;
+}
+
+export interface QrPairingSessionView {
+  sessionId: string;
+  code: string;
+  expiresAt: string;
+  connectUrl: string;
+  deepLink: string;
+  relay: string;
+  hostName: string;
+}
+
+export interface QrPairingStartResult {
+  ok: boolean;
+  session?: QrPairingSessionView;
+  error?: string;
+}
+
+export interface QrPairingPollResult {
+  ok: boolean;
+  status?: "pending" | "approved" | "expired";
+  ownerName?: string;
+  error?: string;
+}
+
+export interface OSnovaDeckBridge {
   getState(): Promise<DesktopState>;
   onState(callback: (state: DesktopState) => void): () => void;
   onNavigate(callback: (view: string) => void): () => void;
@@ -89,5 +131,12 @@ export interface AgentDeckBridge {
   openLogsFolder(): Promise<ActionResult>;
   copyText(text: string): Promise<ActionResult>;
   openExternal(url: string): Promise<ActionResult>;
+  getAccess(): Promise<AccessResult>;
+  setMultiUser(enabled: boolean): Promise<AccessResult>;
+  removeMember(userId: string): Promise<AccessResult>;
+  createConnectCode(): Promise<ConnectCodeResult>;
+  startQrPairing(input: QrPairingStartInput): Promise<QrPairingStartResult>;
+  pollQrPairing(): Promise<QrPairingPollResult>;
+  cancelQrPairing(): Promise<ActionResult>;
   quit(): Promise<void>;
 }

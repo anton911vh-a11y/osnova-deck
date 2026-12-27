@@ -2,14 +2,15 @@ import { mkdtempSync, mkdirSync, readdirSync, rmSync, statSync, symlinkSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { agentDeckHome, configPath, defaultWorkspaces, loadAgentPrefs, loadConfig, removeConfig, saveConfig } from "../src/config.ts";
+import { renderTerminalQr } from "../src/cli.ts";
+import { osnovaDeckHome, configPath, defaultWorkspaces, loadAgentPrefs, loadConfig, removeConfig, saveConfig } from "../src/config.ts";
 import { validateCwd } from "../src/util.ts";
 import { serviceContents } from "../src/service.ts";
 
 let home: string;
 beforeEach(() => {
-  home = mkdtempSync(join(tmpdir(), "agentdeck-config-"));
-  vi.stubEnv("AGENTDECK_HOME", home);
+  home = mkdtempSync(join(tmpdir(), "osnova-deck-config-"));
+  vi.stubEnv("OSNOVA_DECK_HOME", home);
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -17,13 +18,13 @@ afterEach(() => {
 });
 
 describe("config", () => {
-  it("writes a private atomic config under AGENTDECK_HOME and removes it idempotently", () => {
+  it("writes a private atomic config under OSNOVA_DECK_HOME and removes it idempotently", () => {
     const config = {
       hostId: "h_test", hostToken: "secret", hostName: "Test", version: "1.0.0",
       relayUrl: "https://relay.example", pairedAt: "2026-01-01T00:00:00.000Z",
       agents: [], allowedWorkspaces: [home],
     };
-    expect(agentDeckHome()).toBe(home);
+    expect(osnovaDeckHome()).toBe(home);
     expect(loadConfig()).toBeUndefined();
     saveConfig(config);
     saveConfig({ ...config, hostName: "Updated" });
@@ -54,12 +55,12 @@ describe("config", () => {
     }
   });
 
-  it("quotes service paths and preserves the AgentDeck home", () => {
+  it("quotes service paths and preserves the OSnova-deck home", () => {
     const path = '/opt/agent & tools/node"$%/host.mjs';
     expect(serviceContents("darwin", path, home, home)).toContain("&amp; tools/node&quot;$%");
     const linux = serviceContents("linux", path, home, home);
     expect(linux).toContain('tools/node\\"$$%%/host.mjs');
-    expect(linux).toContain(`Environment="AGENTDECK_HOME=${home}"`);
+    expect(linux).toContain(`Environment="OSNOVA_DECK_HOME=${home}"`);
   });
 });
 
@@ -81,5 +82,15 @@ describe("cwd validation", () => {
     await expect(validateCwd("relative", [root])).rejects.toMatchObject({ code: "bad-request" });
     await expect(validateCwd(join(root, "file"), [root])).rejects.toMatchObject({ code: "bad-request" });
     await expect(validateCwd(join(root, "missing"), [root])).rejects.toMatchObject({ code: "bad-request" });
+  });
+
+  it("renders a scannable Unicode half-block terminal QR with full quiet zone", () => {
+    const qr = renderTerminalQr("https://relay.example.com/connect?code=7K4M-9Q2P");
+    const lines = qr.split("\n");
+    expect(lines.length).toBeGreaterThan(15);
+    expect(lines[0]).toMatch(/^█+$/);
+    expect(lines[lines.length - 1]).toMatch(/^█+$/);
+    const width = lines[0].length;
+    expect(lines.every(line => line.length === width)).toBe(true);
   });
 });

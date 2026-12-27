@@ -1,15 +1,15 @@
 {
-  "name": "@agentdeck/host-agent",
+  "name": "@osnova-deck/host-agent",
   "version": "0.0.42",
   "private": true,
   "type": "module",
   "bin": {
-    "agentdeck-host": "./bin/agentdeck-host.mjs"
+    "osnova-deck-host": "./bin/osnova-deck-host.mjs"
   },
   "main": "./src/main.ts",
   "dependencies": {
-    "@agentdeck/acp-bridge": "0.0.42",
-    "@agentdeck/protocol": "0.0.42",
+    "@osnova-deck/acp-bridge": "0.0.42",
+    "@osnova-deck/protocol": "0.0.42",
     "ws": "^8.18.0"
   },
   "scripts": {

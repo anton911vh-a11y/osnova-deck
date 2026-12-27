@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { readdir, readFile, readlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve, win32 } from "node:path";
-import { agentDeckHome, loadAgentPrefs, normalizePermissionMode, writePrivate, type AgentPrefs, type SubagentModelPref } from "./config.ts";
+import { osnovaDeckHome, loadAgentPrefs, normalizePermissionMode, writePrivate, type AgentPrefs, type SubagentModelPref } from "./config.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { createInterface } from "node:readline";
@@ -53,7 +53,7 @@ export function dshBaseArgs(command: string): string[] {
   return isWindowsElectronDsh(command) ? ["--expose-internals", dshWindowsCliScript(command)] : [];
 }
 
-export function dshEnvironment(command: string, home = agentDeckHome()): Record<string, string> | undefined {
+export function dshEnvironment(command: string, home = osnovaDeckHome()): Record<string, string> | undefined {
   const env: Record<string, string> = {};
   if (command === desktopCli) {
     env.DSH_DESKTOP_NODE_EXECUTABLE = desktopNode;
@@ -314,7 +314,7 @@ export async function readDshDesktopCatalog(dshHome = process.env.DSH_HOME || jo
  */
 export async function dshAcpArgs(
   _command: string,
-  deckHome = agentDeckHome(),
+  deckHome = osnovaDeckHome(),
   dshHome = process.env.DSH_HOME || join(homedir(), ".dsh"),
 ): Promise<string[]> {
   const args = ["--profile", "acp"];
@@ -327,8 +327,8 @@ export async function dshAcpArgs(
   const patch = buildDshOverlayPatch({
     desktopPatchRaw,
     hasAccountGrant,
-    providerOverride: process.env.AGENTDECK_DSH_PROVIDER,
-    modelOverride: process.env.AGENTDECK_DSH_MODEL,
+    providerOverride: process.env.OSNOVA_DECK_DSH_PROVIDER,
+    modelOverride: process.env.OSNOVA_DECK_DSH_MODEL,
     prefs,
   });
   if (!patch) return args;

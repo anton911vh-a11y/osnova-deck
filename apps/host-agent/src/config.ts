@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import type { AgentConfig, PermissionMode } from "@agentdeck/protocol";
+import type { AgentConfig, PermissionMode } from "@osnova-deck/protocol";
 import { HostError, record, relayOrigin, string } from "./util.ts";
 
 export function normalizePermissionMode(value: unknown, fallback: PermissionMode = "ask_major"): PermissionMode {
@@ -100,8 +100,8 @@ export interface HostConfig {
   pairedAt: string;
 }
 
-export function agentDeckHome(): string {
-  return resolve(process.env.AGENTDECK_HOME || join(homedir(), ".agentdeck"));
+export function osnovaDeckHome(): string {
+  return resolve(process.env.OSNOVA_DECK_HOME || join(homedir(), ".osnova-deck"));
 }
 
 export function defaultWorkspaces(home = homedir(), cwd = process.cwd()): string[] {
@@ -146,11 +146,11 @@ export function readJson(path: string): unknown {
   }
 }
 
-export function configPath(home = agentDeckHome()): string {
+export function configPath(home = osnovaDeckHome()): string {
   return join(home, "config.json");
 }
 
-export function loadConfig(home = agentDeckHome()): HostConfig | undefined {
+export function loadConfig(home = osnovaDeckHome()): HostConfig | undefined {
   const value = readJson(configPath(home));
   if (value === undefined) return;
   const data = record(value);
@@ -171,19 +171,19 @@ export function loadConfig(home = agentDeckHome()): HostConfig | undefined {
   };
 }
 
-export function saveConfig(config: HostConfig, home = agentDeckHome()): void {
+export function saveConfig(config: HostConfig, home = osnovaDeckHome()): void {
   writeJson(configPath(home), config);
 }
 
-export function removeConfig(home = agentDeckHome()): void {
+export function removeConfig(home = osnovaDeckHome()): void {
   rmSync(configPath(home), { force: true });
 }
 
-export function agentPrefsPath(home = agentDeckHome()): string {
+export function agentPrefsPath(home = osnovaDeckHome()): string {
   return join(home, "agent-prefs.json");
 }
 
-export function loadAgentPrefs(home = agentDeckHome()): AgentPrefs {
+export function loadAgentPrefs(home = osnovaDeckHome()): AgentPrefs {
   try {
     const value = readJson(agentPrefsPath(home));
     if (!value || typeof value !== "object" || Array.isArray(value)) return {};
@@ -194,6 +194,6 @@ export function loadAgentPrefs(home = agentDeckHome()): AgentPrefs {
   }
 }
 
-export function saveAgentPrefs(prefs: AgentPrefs, home = agentDeckHome()): void {
+export function saveAgentPrefs(prefs: AgentPrefs, home = osnovaDeckHome()): void {
   writeJson(agentPrefsPath(home), prefs);
 }

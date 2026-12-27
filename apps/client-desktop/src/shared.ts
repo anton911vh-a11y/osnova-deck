@@ -9,7 +9,11 @@ import type {
   ChatOpenResult as ProtocolChatOpenResult,
   ChatSummary as ProtocolChatSummary,
   ChatToolCall,
+  HostAccessInfo,
+  HostAccessRole,
+  HostConnectCode,
   HostLogsResult,
+  HostMember,
   HostSummary as ProtocolHostSummary,
   QuotaAutoContinueInfo,
   Room as ProtocolRoom,
@@ -33,14 +37,18 @@ import type {
   User as ProtocolUser,
   WorkspaceBrowseEntry,
   WorkspaceBrowseResult as ProtocolWorkspaceBrowseResult,
-} from "@agentdeck/protocol";
+} from "@osnova-deck/protocol";
 
 export type {
   AdminUserSummary,
   AgentConfig as AgentDraft,
   ChatImageAttachment as ChatImage,
   ChatToolCall,
+  HostAccessInfo,
+  HostAccessRole,
+  HostConnectCode,
   HostLogsResult as HostLogs,
+  HostMember,
   RoomEvent,
   RoomInvitationView,
   RoomKnowledgeDocument,
@@ -282,6 +290,13 @@ export interface DesktopBridge {
   listHosts(): Promise<HostSummary[]>;
   listAdminUsers(): Promise<AdminUserSummary[]>;
   createPairingCode(): Promise<PairingInfo>;
+  connectHostByCode(code: string, hostId?: string): Promise<{ host: HostSummary; role: HostAccessRole; alreadyMember: boolean }>;
+  approveHostPairing(code: string, multiUser?: boolean): Promise<{ host: HostSummary }>;
+  getHostAccess(hostId: string): Promise<HostAccessInfo>;
+  setHostMultiUser(hostId: string, multiUser: boolean): Promise<{ access: HostAccessInfo; host?: HostSummary }>;
+  addHostMember(hostId: string, userId: string): Promise<{ access: HostAccessInfo; host?: HostSummary }>;
+  removeHostMember(hostId: string, userId: string): Promise<{ access?: HostAccessInfo; host?: HostSummary }>;
+  createHostConnectCode(hostId: string): Promise<HostConnectCode>;
   renameHost(hostId: string, name: string): Promise<void>;
   deleteHost(hostId: string): Promise<void>;
   getWorkspaces(hostId: string): Promise<string[]>;

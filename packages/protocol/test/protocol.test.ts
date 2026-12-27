@@ -8,8 +8,8 @@ describe("protocol", () => {
   it("exposes stable version constants", () => {
     expect(CONTRACT_VERSION).toBe(1);
     expect(ACP_PROTOCOL_VERSION).toBe(1);
-    expect(SESSION_COOKIE).toBe("ad_sess");
-    expect(HOST_ID_HEADER).toBe("x-agentdeck-host-id");
+    expect(SESSION_COOKIE).toBe("od_sess");
+    expect(HOST_ID_HEADER).toBe("x-osnova-deck-host-id");
   });
 
   it("builds the documented UI mount", () => {

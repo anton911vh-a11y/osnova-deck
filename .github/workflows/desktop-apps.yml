@@ -53,32 +53,32 @@ jobs:
         if: matrix.id == 'linux'
         run: npm run test
 
-      - name: Package AgentDeck Host (macOS)
+      - name: Package OSnova-deck Host (macOS)
         if: matrix.id == 'macos'
         working-directory: apps/host-desktop
         run: npx electron-builder --config electron-builder.yml --mac --arm64 --x64 --publish never
 
-      - name: Package AgentDeck Desktop (macOS)
+      - name: Package OSnova-deck Desktop (macOS)
         if: matrix.id == 'macos'
         working-directory: apps/client-desktop
         run: npx electron-builder --config electron-builder.yml --mac --arm64 --x64 --publish never
 
-      - name: Package AgentDeck Host (Windows)
+      - name: Package OSnova-deck Host (Windows)
         if: matrix.id == 'windows'
         working-directory: apps/host-desktop
         run: npx electron-builder --config electron-builder.yml --win --x64 --publish never
 
-      - name: Package AgentDeck Desktop (Windows)
+      - name: Package OSnova-deck Desktop (Windows)
         if: matrix.id == 'windows'
         working-directory: apps/client-desktop
         run: npx electron-builder --config electron-builder.yml --win --x64 --publish never
 
-      - name: Package AgentDeck Host (Linux)
+      - name: Package OSnova-deck Host (Linux)
         if: matrix.id == 'linux'
         working-directory: apps/host-desktop
         run: npx electron-builder --config electron-builder.yml --linux --x64 --publish never
 
-      - name: Package AgentDeck Desktop (Linux)
+      - name: Package OSnova-deck Desktop (Linux)
         if: matrix.id == 'linux'
         working-directory: apps/client-desktop
         run: npx electron-builder --config electron-builder.yml --linux --x64 --publish never
@@ -130,8 +130,8 @@ jobs:
             echo "::error::ANDROID_KEYSTORE_BASE64 secret is required to build a signed release APK in CI"
             exit 1
           fi
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/agentdeck-release.keystore
-          echo "ANDROID_KEYSTORE_PATH=$PWD/android/app/agentdeck-release.keystore" >> "$GITHUB_ENV"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/osnova-deck-release.keystore
+          echo "ANDROID_KEYSTORE_PATH=$PWD/android/app/osnova-deck-release.keystore" >> "$GITHUB_ENV"
 
       - name: Build Android APK
         env:
@@ -144,7 +144,7 @@ jobs:
         with:
           name: android-apk
           path: |
-            dist/agentdeck.apk
+            dist/osnova-deck.apk
             dist/version.json
           if-no-files-found: error
 
@@ -167,7 +167,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          TITLE="AgentDeck $TAG"
+          TITLE="OSnova-deck $TAG"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
               --title "$TITLE" --prerelease=false --latest

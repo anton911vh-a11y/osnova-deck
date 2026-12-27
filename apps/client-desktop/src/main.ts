@@ -12,8 +12,8 @@ import { ProfileStore, type StoreCrypto } from "./store.ts";
 import { isAllowedWebUiNavigation, isImageMime, mimeForPath } from "./utils.ts";
 import { clearWebUiSession } from "./webSession.ts";
 
-const APP_NAME = "AgentDeck Desktop";
-const clientHome = resolve(process.env.AGENTDECK_CLIENT_HOME || join(homedir(), ".agentdeck-desktop"));
+const APP_NAME = "OSnova-deck Desktop";
+const clientHome = resolve(process.env.OSNOVA_DECK_CLIENT_HOME || join(homedir(), ".osnova-deck-desktop"));
 try {
   mkdirSync(clientHome, { recursive: true, mode: 0o700 });
 } catch {
@@ -76,7 +76,7 @@ function emitEvent(event: ClientEvent): void {
     if (message?.method === "session/request_permission" && Notification.isSupported()) {
       try {
         new Notification({
-          title: "AgentDeck — требуется разрешение",
+          title: "OSnova-deck — требуется разрешение",
           body: message.params?.toolCall?.title || "Агент запрашивает разрешение",
         }).show();
       } catch {
@@ -206,10 +206,10 @@ async function openWebUi(hostId: string, agentId: string): Promise<void> {
   const webWindow = new BrowserWindow({
     width: 1200,
     height: 820,
-    title: "AgentDeck Web UI",
+    title: "OSnova-deck Web UI",
     backgroundColor: "#0b1220",
     webPreferences: {
-      partition: "persist:agentdeck-ui",
+      partition: "persist:osnova-deck-ui",
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -219,7 +219,7 @@ async function openWebUi(hostId: string, agentId: string): Promise<void> {
     const parsed = new URL(origin);
     await webWindow.webContents.session.cookies.set({
       url: origin,
-      name: "ad_sess",
+      name: "od_sess",
       value: cookie,
       httpOnly: true,
       secure: parsed.protocol === "https:",
@@ -271,6 +271,20 @@ function registerIpc(): void {
   ipcMain.handle("hosts:list", () => client.listHosts());
   ipcMain.handle("admin:users", () => client.listAdminUsers());
   ipcMain.handle("hosts:pairingCode", () => client.createPairingCode());
+  ipcMain.handle("hosts:connectByCode", (_event, code: unknown, hostId: unknown) =>
+    client.connectHostByCode(String(code ?? ""), typeof hostId === "string" && hostId.trim() ? hostId : undefined));
+  ipcMain.handle("hosts:approvePairing", (_event, code: unknown, multiUser: unknown) =>
+    client.approveHostPairing(String(code ?? ""), multiUser === true));
+  ipcMain.handle("hosts:accessGet", (_event, hostId: unknown) =>
+    client.getHostAccess(String(hostId ?? "")));
+  ipcMain.handle("hosts:accessSetMultiUser", (_event, hostId: unknown, multiUser: unknown) =>
+    client.setHostMultiUser(String(hostId ?? ""), multiUser === true));
+  ipcMain.handle("hosts:accessAddMember", (_event, hostId: unknown, userId: unknown) =>
+    client.addHostMember(String(hostId ?? ""), String(userId ?? "")));
+  ipcMain.handle("hosts:accessRemoveMember", (_event, hostId: unknown, userId: unknown) =>
+    client.removeHostMember(String(hostId ?? ""), String(userId ?? "")));
+  ipcMain.handle("hosts:connectCode", (_event, hostId: unknown) =>
+    client.createHostConnectCode(String(hostId ?? "")));
   ipcMain.handle("hosts:rename", (_event, hostId: unknown, name: unknown) =>
     client.renameHost(String(hostId ?? ""), String(name ?? "")));
   ipcMain.handle("hosts:delete", (_event, hostId: unknown) => client.deleteHost(String(hostId ?? "")));

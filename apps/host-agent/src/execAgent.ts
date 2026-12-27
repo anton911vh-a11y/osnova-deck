@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { join } from "node:path";
-import { nowIso, randomId, type TaskInfo } from "@agentdeck/protocol";
+import { nowIso, randomId, type TaskInfo } from "@osnova-deck/protocol";
 import type { Agent } from "./agentRegistry.ts";
 import { readJson, writeJson } from "./config.ts";
 import { detached, HostError, prepareSpawn, stopChild, validateCwd } from "./util.ts";

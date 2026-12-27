@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AgentDeck Host</title>
+  <title>OSnova-deck Host</title>
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -15,48 +15,85 @@
           <span class="logo" aria-hidden="true">
             <svg viewBox="0 0 32 32" width="32" height="32"><rect width="32" height="32" rx="9" fill="#2563eb"/><circle cx="16" cy="9.5" r="2.6" fill="#fff"/><circle cx="9" cy="21.5" r="2.6" fill="#fff"/><circle cx="23" cy="21.5" r="2.6" fill="#fff"/><path d="M15 11.6 10 19.4M17 11.6l5 7.8M11.6 21.5h8.8" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg>
           </span>
-          <span>AgentDeck <b>Host</b></span>
+          <span>OSnova-deck <b>Host</b></span>
         </div>
-        <h1>Подключите компьютер к вашему AgentDeck</h1>
+        <h1>Подключите компьютер к вашему OSnova-deck</h1>
         <p class="lead">Приложение работает в фоне и в системном трее. Оно находит установленные AI-харнесы на этом компьютере и открывает к ним защищённый доступ из вашего Android-приложения и Web-интерфейса.</p>
         <ul class="feature-list">
-          <li><span class="feature-dot"></span><div><b>Исходящий WSS-туннель</b><small>Никаких входящих портов и проброса NAT — компьютер сам подключается к вашему Relay.</small></div></li>
-          <li><span class="feature-dot"></span><div><b>Только выбранные папки</b><small>Агенты видят лишь разрешённые рабочие каталоги. Список можно менять в любой момент.</small></div></li>
-          <li><span class="feature-dot"></span><div><b>Автозапуск и трей</b><small>После привязки окно можно закрыть — AgentDeck Host продолжит работать в системном трее.</small></div></li>
+          <li><span class="feature-dot"></span><div><b>Подключение по QR-коду с телефона</b><small>Наведите камеру смартфона на QR-код в этом окне, чтобы привязать ПК или открыть его на телефоне.</small></div></li>
+          <li><span class="feature-dot"></span><div><b>Многопользовательский режим</b><small>При желании откройте доступ другим пользователям с отдельными аккаунтами и мгновенным отзывом прав.</small></div></li>
+          <li><span class="feature-dot"></span><div><b>Только выбранные папки и трей</b><small>Агенты видят лишь разрешённые каталоги, а исходящий WSS-туннель работает в фоне без открытых портов.</small></div></li>
         </ul>
         <div class="onboarding-foot">Версия приложения: <span id="ob-version">—</span></div>
       </div>
       <div class="onboarding-form-panel">
-        <form id="pair-form" autocomplete="off">
+        <div class="onboarding-panel-inner">
           <h2>Привязка компьютера</h2>
-          <p class="form-note">Откройте AgentDeck на телефоне → <b>Компьютеры</b> → <b>Добавить компьютер</b> и возьмите оттуда адрес Relay и одноразовый код.</p>
+          <div class="mode-tabs" role="tablist">
+            <button type="button" class="mode-tab active" data-ob-mode="qr" id="ob-tab-qr">QR-код для телефона</button>
+            <button type="button" class="mode-tab" data-ob-mode="code" id="ob-tab-code">Код из приложения</button>
+          </div>
 
           <div id="deeplink-banner" class="banner hidden">
             <div><b>Ссылка привязки получена</b><span id="deeplink-text"></span></div>
             <button type="button" class="icon-btn" id="deeplink-dismiss" title="Скрыть">×</button>
           </div>
 
-          <label class="field">
-            <span>Адрес Relay-сервера</span>
-            <input id="ob-relay" type="url" placeholder="https://relay.example.com:8444" spellcheck="false" autocomplete="off">
-          </label>
-          <label class="field">
-            <span>Код привязки</span>
-            <input id="ob-code" type="text" placeholder="7K4M-9Q2P" spellcheck="false" autocomplete="off" class="code-input">
-          </label>
-          <label class="field">
-            <span>Имя компьютера</span>
-            <input id="ob-name" type="text" maxlength="80" placeholder="Например, Рабочий Mac" spellcheck="false" autocomplete="off">
-          </label>
+          <div id="ob-qr-panel">
+            <p class="form-note">Укажите адрес вашего Relay-сервера, нажмите «Показать QR-код» и наведите камеру телефона — компьютер привяжется автоматически.</p>
+            <div id="ob-qr-inputs">
+              <label class="field">
+                <span>Адрес Relay-сервера</span>
+                <input id="ob-qr-relay" type="url" placeholder="https://relay.example.com:8444" spellcheck="false" autocomplete="off">
+              </label>
+              <label class="field">
+                <span>Имя компьютера</span>
+                <input id="ob-qr-name" type="text" maxlength="80" placeholder="Например, Рабочий Mac" spellcheck="false" autocomplete="off">
+              </label>
+              <div id="ob-qr-error" class="form-error hidden"></div>
+              <button id="ob-qr-start" type="button" class="btn btn-primary btn-wide" data-action="ob-qr-start">
+                <span class="btn-spinner hidden" id="ob-qr-spinner"></span>
+                <span id="ob-qr-start-label">Показать QR-код</span>
+              </button>
+            </div>
+            <div id="ob-qr-active" class="qr-pairing-box hidden">
+              <div class="qr-frame qr-frame-ob" id="ob-qr-svg"></div>
+              <div class="qr-code-badge" id="ob-qr-code">—</div>
+              <div class="qr-status-line" id="ob-qr-status">Ожидание подтверждения с телефона…</div>
+              <div class="qr-meta-line" id="ob-qr-expires">—</div>
+              <div class="qr-actions">
+                <button type="button" class="btn btn-small" data-action="ob-qr-copy-url">Копировать ссылку</button>
+                <button type="button" class="btn btn-small" data-action="ob-qr-refresh">Обновить QR</button>
+                <button type="button" class="btn btn-small btn-ghost" data-action="ob-qr-cancel">Изменить</button>
+              </div>
+            </div>
+          </div>
 
-          <div id="ob-error" class="form-error hidden"></div>
+          <form id="pair-form" class="hidden" autocomplete="off">
+            <p class="form-note">Откройте OSnova-deck на телефоне → <b>Компьютеры</b> → <b>Добавить компьютер</b> и возьмите оттуда адрес Relay и одноразовый код.</p>
 
-          <button id="ob-submit" type="submit" class="btn btn-primary btn-wide">
-            <span class="btn-spinner hidden" id="ob-spinner"></span>
-            <span id="ob-submit-label">Подключить компьютер</span>
-          </button>
-          <p class="form-hint">Код одноразовый и действует 10 минут. После подключения настройте разрешённые папки в приложении.</p>
-        </form>
+            <label class="field">
+              <span>Адрес Relay-сервера</span>
+              <input id="ob-relay" type="url" placeholder="https://relay.example.com:8444" spellcheck="false" autocomplete="off">
+            </label>
+            <label class="field">
+              <span>Код привязки</span>
+              <input id="ob-code" type="text" placeholder="7K4M-9Q2P" spellcheck="false" autocomplete="off" class="code-input">
+            </label>
+            <label class="field">
+              <span>Имя компьютера</span>
+              <input id="ob-name" type="text" maxlength="80" placeholder="Например, Рабочий Mac" spellcheck="false" autocomplete="off">
+            </label>
+
+            <div id="ob-error" class="form-error hidden"></div>
+
+            <button id="ob-submit" type="submit" class="btn btn-primary btn-wide">
+              <span class="btn-spinner hidden" id="ob-spinner"></span>
+              <span id="ob-submit-label">Подключить компьютер</span>
+            </button>
+            <p class="form-hint">Код одноразовый и действует 10 минут. После подключения настройте разрешённые папки в приложении.</p>
+          </form>
+        </div>
       </div>
     </div>
   </div>
@@ -67,7 +104,7 @@
         <span class="logo" aria-hidden="true">
           <svg viewBox="0 0 32 32" width="28" height="28"><rect width="32" height="32" rx="9" fill="#2563eb"/><circle cx="16" cy="9.5" r="2.6" fill="#fff"/><circle cx="9" cy="21.5" r="2.6" fill="#fff"/><circle cx="23" cy="21.5" r="2.6" fill="#fff"/><path d="M15 11.6 10 19.4M17 11.6l5 7.8M11.6 21.5h8.8" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg>
         </span>
-        <span>AgentDeck <b>Host</b></span>
+        <span>OSnova-deck <b>Host</b></span>
       </div>
 
       <div class="host-card" id="side-host">
@@ -127,6 +164,45 @@
           <div class="meta-row" id="host-meta"></div>
         </div>
 
+        <div class="grid-2 grid-connect">
+          <div class="card qr-card">
+            <div class="card-head">
+              <div>
+                <h2>Подключение с телефона (QR-код)</h2>
+                <p class="card-sub" id="connect-qr-sub">Наведите камеру смартфона, чтобы подключиться к этому компьютеру.</p>
+              </div>
+              <div class="row-actions">
+                <button class="btn btn-small" type="button" data-action="qr-zoom" id="btn-qr-zoom" disabled>Увеличить</button>
+                <button class="btn btn-small" type="button" data-action="qr-refresh" id="btn-qr-refresh">Обновить QR</button>
+              </div>
+            </div>
+            <div id="connect-qr-body" class="qr-card-body"></div>
+          </div>
+
+          <div class="card access-card">
+            <div class="card-head">
+              <div>
+                <h2>Многопользовательский доступ</h2>
+                <p class="card-sub" id="access-owner-line">Несколько пользователей могут подключаться к этому ПК под своими аккаунтами.</p>
+              </div>
+              <button class="btn btn-small" type="button" data-action="access-refresh" id="btn-access-refresh">Обновить</button>
+            </div>
+            <label class="switch-row switch-compact">
+              <div>
+                <b>Многопользовательский режим</b>
+                <small id="multiuser-hint">Если включено, другие пользователи могут отсканировать QR-код и работать с агентами на этом ПК.</small>
+              </div>
+              <input type="checkbox" id="toggle-multiuser" class="switch">
+            </label>
+            <div id="access-error" class="form-error hidden"></div>
+            <div class="members-head">
+              <span>Подключённые пользователи</span>
+              <span class="pill" id="members-count">0</span>
+            </div>
+            <div id="members-list" class="members-list"></div>
+          </div>
+        </div>
+
         <div class="grid-2">
           <div class="card">
             <div class="card-head">
@@ -168,7 +244,7 @@
           <div class="card-head">
             <div>
               <h2>Журнал хоста</h2>
-              <p class="card-sub">Файл <code>logs/host.log</code> в каталоге AgentDeck.</p>
+              <p class="card-sub">Файл <code>logs/host.log</code> в каталоге OSnova-deck.</p>
             </div>
             <div class="row-actions">
               <button class="btn btn-small" type="button" data-action="copy-logs">Копировать</button>
@@ -184,7 +260,7 @@
           <div class="card-head">
             <div>
               <h2>Компьютер</h2>
-              <p class="card-sub">Имя видно в приложении AgentDeck и в списке хостов.</p>
+              <p class="card-sub">Имя видно в приложении OSnova-deck и в списке хостов.</p>
             </div>
           </div>
           <div class="form-row">
@@ -201,7 +277,7 @@
           <div class="card-head">
             <div>
               <h2>Автозапуск и трей</h2>
-              <p class="card-sub">AgentDeck Host должен быть запущен, чтобы телефон видел этот компьютер.</p>
+              <p class="card-sub">OSnova-deck Host должен быть запущен, чтобы телефон видел этот компьютер.</p>
             </div>
           </div>
           <label class="switch-row">
@@ -243,13 +319,34 @@
 
         <div class="card about-card">
           <div class="about-row">
-            <div><b id="about-version">AgentDeck Host</b><small id="about-platform">—</small></div>
+            <div><b id="about-version">OSnova-deck Host</b><small id="about-platform">—</small></div>
             <button class="btn btn-small" type="button" data-action="open-github">GitHub</button>
           </div>
           <div class="about-home" id="about-home">—</div>
         </div>
       </section>
     </main>
+  </div>
+
+  <div id="qr-modal" class="qr-modal hidden" role="dialog" aria-modal="true" aria-label="QR-код подключения">
+    <div class="qr-modal-card">
+      <div class="qr-modal-head">
+        <div>
+          <h3>Подключение к компьютеру</h3>
+          <p class="card-sub" id="qr-modal-sub">Наведите камеру телефона на QR-код</p>
+        </div>
+        <button type="button" class="icon-btn" data-action="qr-zoom-close" title="Закрыть">×</button>
+      </div>
+      <div class="qr-frame qr-frame-large" id="qr-modal-svg"></div>
+      <div class="qr-code-badge" id="qr-modal-code">—</div>
+      <div class="qr-meta-line" id="qr-modal-expires">—</div>
+      <div class="qr-actions">
+        <button type="button" class="btn btn-small" data-action="qr-copy-url">Копировать ссылку</button>
+        <button type="button" class="btn btn-small" data-action="qr-copy-code">Копировать код</button>
+        <button type="button" class="btn btn-small" data-action="qr-refresh">Обновить QR</button>
+        <button type="button" class="btn btn-small btn-primary" data-action="qr-zoom-close">Закрыть</button>
+      </div>
+    </div>
   </div>
 
   <div id="toast" class="toast hidden" role="status"></div>

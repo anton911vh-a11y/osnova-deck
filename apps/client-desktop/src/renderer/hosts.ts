@@ -10,7 +10,12 @@ function statusPill(status: string): string {
   return `<span class="pill ${cls}">${label}</span>`;
 }
 
+function isHostOwner(host: HostSummary): boolean {
+  return host.accessRole !== "collaborator";
+}
+
 function agentRow(host: HostSummary, agent: HostSummary["agents"][number]): string {
+  const owner = isHostOwner(host);
   const caps = agent.capabilities ?? {};
   const chips: string[] = [];
   if (caps.acp) chips.push("ACP");
@@ -18,6 +23,8 @@ function agentRow(host: HostSummary, agent: HostSummary["agents"][number]): stri
   if (caps.webUi) chips.push("Web UI");
   if (caps.exec) chips.push("Задачи");
   if (caps.remoteControl) chips.push("Remote");
+  const canStop = owner && agent.status === "running";
+  const canStart = agent.status !== "running";
   return `
     <div class="agent-row">
       <div class="agent-icon">${esc((agent.name || "A").trim().charAt(0).toUpperCase())}</div>
@@ -29,14 +36,21 @@ function agentRow(host: HostSummary, agent: HostSummary["agents"][number]): stri
         ${caps.chat ? `<button class="btn tiny primary" type="button" data-action="agent-chat" data-host="${esc(host.id)}" data-agent="${esc(agent.id)}">Чат</button>` : ""}
         ${caps.exec ? `<button class="btn tiny" type="button" data-action="agent-tasks" data-host="${esc(host.id)}" data-agent="${esc(agent.id)}">Задачи</button>` : ""}
         ${caps.webUi ? `<button class="btn tiny" type="button" data-action="agent-webui" data-host="${esc(host.id)}" data-agent="${esc(agent.id)}">Web UI</button>` : ""}
-        <button class="btn tiny" type="button" data-action="agent-control" data-host="${esc(host.id)}" data-agent="${esc(agent.id)}" data-cmd="${agent.status === "running" ? "stop" : "start"}" ${!host.online ? "disabled" : ""}>${agent.status === "running" ? "Стоп" : "Старт"}</button>
-        ${!agent.builtin ? `<button class="btn tiny danger" type="button" data-action="agent-delete-open" data-host="${esc(host.id)}" data-agent="${esc(agent.id)}" data-name="${esc(agent.name)}" title="Удалить агента">×</button>` : ""}
+        ${canStop || canStart ? `<button class="btn tiny" type="button" data-action="agent-control" data-host="${esc(host.id)}" data-agent="${esc(agent.id)}" data-cmd="${agent.status === "running" ? "stop" : "start"}" ${!host.online ? "disabled" : ""}>${agent.status === "running" ? "Стоп" : "Старт"}</button>` : ""}
+        ${owner && !agent.builtin ? `<button class="btn tiny danger" type="button" data-action="agent-delete-open" data-host="${esc(host.id)}" data-agent="${esc(agent.id)}" data-name="${esc(agent.name)}" title="Удалить агента">×</button>` : ""}
       </div>
     </div>`;
 }
 
 function hostCard(host: HostSummary): string {
+  const owner = isHostOwner(host);
   const os = hostOsLabel(host.platform);
+  const membersCount = host.members?.length ?? 0;
+  const accessBadge = !owner
+    ? `<span class="pill">Общий${host.ownerName ? ` · ${esc(host.ownerName)}` : ""}</span>`
+    : host.multiUser
+      ? `<span class="pill ok">Общий доступ${membersCount ? ` (${membersCount})` : ""}</span>`
+      : "";
   const agents = host.agents?.length
     ? host.agents.map(agent => agentRow(host, agent)).join("")
     : '<div class="muted small" style="padding:6px 2px">Агенты не найдены. Установите харнесы на компьютере и нажмите «Пересканить».</div>';
@@ -47,9 +61,10 @@ function hostCard(host: HostSummary): string {
           <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
         </div>
         <div class="grow">
-          <div class="row" style="gap:7px">
+          <div class="row" style="gap:7px;flex-wrap:wrap">
             <div class="host-title">${esc(host.name)}</div>
             <span class="pill ${host.online ? "ok" : ""}"><span class="dot ${host.online ? "ok" : "err"}"></span>${host.online ? "В сети" : "Не в сети"}</span>
+            ${accessBadge}
           </div>
           <div class="host-meta">${esc(os)} · ${esc(host.platform)} · v${esc(host.version)}${host.lastSeen ? ` · ${esc(fmtDateTime(host.lastSeen))}` : ""}</div>
           <div class="host-meta mono">${esc(host.id)}</div>
@@ -58,12 +73,15 @@ function hostCard(host: HostSummary): string {
       </div>
       <div class="agent-list">${agents}</div>
       <div class="host-actions">
+        ${owner ? `<button class="btn small" type="button" data-action="host-access-open" data-host="${esc(host.id)}">Доступ и QR</button>` : ""}
         <button class="btn small" type="button" data-action="workspaces-open" data-host="${esc(host.id)}" ${!host.online ? "disabled" : ""}>Папки</button>
         <button class="btn small" type="button" data-action="ports-modal-open" data-host="${esc(host.id)}" ${!host.online ? "disabled" : ""}>Порты</button>
-        <button class="btn small" type="button" data-action="logs-open" data-host="${esc(host.id)}" ${!host.online ? "disabled" : ""}>Логи</button>
-        <button class="btn small" type="button" data-action="rename-host-open" data-host="${esc(host.id)}">Имя</button>
-        <button class="btn small" type="button" data-action="add-agent-open" data-host="${esc(host.id)}" ${!host.online ? "disabled" : ""}>+ Свой агент</button>
-        <button class="btn small danger" type="button" data-action="delete-host-open" data-host="${esc(host.id)}">Удалить</button>
+        ${owner ? `<button class="btn small" type="button" data-action="logs-open" data-host="${esc(host.id)}" ${!host.online ? "disabled" : ""}>Логи</button>` : ""}
+        ${owner ? `<button class="btn small" type="button" data-action="rename-host-open" data-host="${esc(host.id)}">Имя</button>` : ""}
+        ${owner ? `<button class="btn small" type="button" data-action="add-agent-open" data-host="${esc(host.id)}" ${!host.online ? "disabled" : ""}>+ Свой агент</button>` : ""}
+        ${owner
+          ? `<button class="btn small danger" type="button" data-action="delete-host-open" data-host="${esc(host.id)}">Удалить</button>`
+          : `<button class="btn small danger" type="button" data-action="host-leave" data-host="${esc(host.id)}">Покинуть ПК</button>`}
       </div>
     </div>`;
 }
@@ -72,7 +90,7 @@ export function renderHostsView(): string {
   if (S.hostsLoading && !S.hosts.length) return '<div class="empty">Загружаем компьютеры…</div>';
   const error = S.hostsError ? `<div class="error-box">${esc(S.hostsError)}</div>` : "";
   if (!S.hosts.length && !S.hostsLoading) {
-    return `${error}<div class="empty"><b>Подключённых компьютеров пока нет</b>Нажмите «Добавить компьютер», чтобы получить код привязки и установить AgentDeck Host на нужный компьютер.<div style="margin-top:14px"><button class="btn small primary" type="button" data-action="open-pairing">+ Добавить компьютер</button></div></div>`;
+    return `${error}<div class="empty"><b>Подключённых компьютеров пока нет</b>Добавьте свой компьютер или подключитесь по коду / QR-ссылке от владельца.<div class="row" style="justify-content:center;gap:8px;margin-top:14px"><button class="btn small primary" type="button" data-action="open-pairing">+ Добавить компьютер</button><button class="btn small" type="button" data-action="connect-host-open">Подключиться по коду</button></div></div>`;
   }
   const online = S.hosts.filter(host => host.online).length;
   return `
@@ -81,6 +99,7 @@ export function renderHostsView(): string {
       <div class="muted small">${S.hosts.length} компьютеров · ${online} в сети · агенты запускаются на самих компьютерах</div>
       <div class="row">
         <button class="btn small" type="button" data-action="refresh-hosts" ${S.hostsLoading ? "disabled" : ""}>Обновить</button>
+        <button class="btn small" type="button" data-action="connect-host-open">Подключиться по коду</button>
         <button class="btn small primary" type="button" data-action="open-pairing">+ Добавить компьютер</button>
       </div>
     </div>
@@ -167,6 +186,295 @@ export async function openPairingModal(): Promise<void> {
     const info = await api.createPairingCode();
     S.pairingModal = { ...info, tab: "app" };
     hooks.renderModal();
+  } catch (error) {
+    showToast(friendlyError(error), true);
+  }
+}
+
+export function parseConnectInput(raw: string): { kind: "connect" | "pair"; code: string; hostId?: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^(?:https?:\/\/|osnova-deck:\/\/)/i.test(trimmed)) {
+    try {
+      const url = new URL(trimmed);
+      const code = (url.searchParams.get("code") || "").trim().toUpperCase();
+      const pair = (url.searchParams.get("pair") || "").trim().toUpperCase();
+      const hostId = (url.searchParams.get("host") || "").trim() || undefined;
+      if (pair) return { kind: "pair", code: pair };
+      if (code) return { kind: "connect", code, hostId };
+      return null;
+    } catch {
+      return null;
+    }
+  }
+  return { kind: "connect", code: trimmed.toUpperCase() };
+}
+
+export function openConnectHostModal(): void {
+  S.connectHostModal = { input: "", multiUser: false, busy: false, error: "" };
+  hooks.renderModal();
+}
+
+export async function submitConnectHostModal(): Promise<void> {
+  const modal = S.connectHostModal;
+  if (!modal || modal.busy) return;
+  const parsed = parseConnectInput(modal.input);
+  if (!parsed) {
+    modal.error = "Введите код подключения (например, 7K4M-9Q2P) или вставьте ссылку из QR-кода";
+    hooks.renderModal();
+    return;
+  }
+  modal.busy = true;
+  modal.error = "";
+  hooks.renderModal();
+  try {
+    if (parsed.kind === "pair") {
+      const res = await api.approveHostPairing(parsed.code, modal.multiUser);
+      S.connectHostModal = null;
+      hooks.renderModal();
+      showToast(`Компьютер «${res.host?.name || "ПК"}» привязан`);
+      await loadHosts(true);
+      return;
+    }
+    try {
+      const res = await api.connectHostByCode(parsed.code, parsed.hostId);
+      S.connectHostModal = null;
+      hooks.renderModal();
+      showToast(`Подключено к компьютеру «${res.host?.name || "ПК"}»`);
+      await loadHosts(true);
+    } catch (connectErr) {
+      // If user typed a plain reverse-pairing code from an unpaired PC Host app, transparently fall back to approve.
+      const msg = friendlyError(connectErr);
+      if (!parsed.hostId && /не найден|истёк|404|invalid-code/i.test(msg)) {
+        try {
+          const res = await api.approveHostPairing(parsed.code, modal.multiUser);
+          S.connectHostModal = null;
+          hooks.renderModal();
+          showToast(`Компьютер «${res.host?.name || "ПК"}» привязан`);
+          await loadHosts(true);
+          return;
+        } catch {
+          // Surface the original connect error below.
+        }
+      }
+      throw connectErr;
+    }
+  } catch (error) {
+    if (S.connectHostModal === modal) {
+      modal.busy = false;
+      modal.error = friendlyError(error);
+    }
+    hooks.renderModal();
+  }
+}
+
+export function openHostAccessModal(hostId: string): void {
+  const host = S.hosts.find(item => item.id === hostId);
+  const isAdmin = S.auth?.user?.role === "admin";
+  const modal = {
+    hostId,
+    hostName: host?.name || hostId,
+    access: null,
+    connect: null,
+    memberInput: "",
+    userQuery: "",
+    serverUsers: [] as import("../shared.ts").AdminUserSummary[],
+    loadingUsers: isAdmin,
+    usersError: "",
+    loading: true,
+    busy: false,
+    error: "",
+  };
+  S.hostAccessModal = modal;
+  hooks.renderModal();
+  void refreshHostAccessModal(true);
+  if (isAdmin) {
+    void api.listAdminUsers()
+      .then(users => {
+        if (S.hostAccessModal !== modal) return;
+        modal.serverUsers = users;
+        modal.loadingUsers = false;
+        hooks.renderModal();
+      })
+      .catch(error => {
+        if (S.hostAccessModal !== modal) return;
+        modal.loadingUsers = false;
+        modal.usersError = friendlyError(error);
+        hooks.renderModal();
+      });
+  }
+}
+
+export function setHostAccessUserQuery(query: string): void {
+  if (!S.hostAccessModal) return;
+  S.hostAccessModal.userQuery = query;
+  hooks.renderModal();
+  const input = document.getElementById("host-access-user-search") as HTMLInputElement | null;
+  if (input) {
+    input.focus();
+    const len = input.value.length;
+    input.setSelectionRange(len, len);
+  }
+}
+
+export async function addHostMemberById(userId: string, label?: string): Promise<void> {
+  const modal = S.hostAccessModal;
+  if (!modal || modal.busy || !userId) return;
+  modal.busy = true;
+  modal.error = "";
+  hooks.renderModal();
+  try {
+    const res = await api.addHostMember(modal.hostId, userId);
+    if (S.hostAccessModal === modal) {
+      modal.access = res.access;
+      modal.memberInput = "";
+      modal.busy = false;
+    }
+    showToast(`Добавлен ${label || userId}`);
+    await loadHosts(false);
+  } catch (error) {
+    if (S.hostAccessModal === modal) {
+      modal.busy = false;
+      modal.error = friendlyError(error);
+    }
+  }
+  hooks.renderModal();
+}
+
+export async function refreshHostAccessModal(withCode = false): Promise<void> {
+  const modal = S.hostAccessModal;
+  if (!modal) return;
+  modal.loading = true;
+  modal.error = "";
+  hooks.renderModal();
+  try {
+    const [access, connect] = await Promise.all([
+      api.getHostAccess(modal.hostId),
+      withCode ? api.createHostConnectCode(modal.hostId) : Promise.resolve(modal.connect),
+    ]);
+    if (S.hostAccessModal !== modal) return;
+    modal.access = access;
+    modal.connect = connect;
+    modal.loading = false;
+  } catch (error) {
+    if (S.hostAccessModal === modal) {
+      modal.loading = false;
+      modal.error = friendlyError(error);
+    }
+  }
+  hooks.renderModal();
+}
+
+export async function rotateHostConnectCode(): Promise<void> {
+  const modal = S.hostAccessModal;
+  if (!modal || modal.busy) return;
+  modal.busy = true;
+  modal.error = "";
+  hooks.renderModal();
+  try {
+    const connect = await api.createHostConnectCode(modal.hostId);
+    if (S.hostAccessModal !== modal) return;
+    modal.connect = connect;
+    modal.busy = false;
+    showToast("QR-код обновлён");
+  } catch (error) {
+    if (S.hostAccessModal === modal) {
+      modal.busy = false;
+      modal.error = friendlyError(error);
+    }
+  }
+  hooks.renderModal();
+}
+
+export async function toggleHostMultiUser(enabled: boolean): Promise<void> {
+  const modal = S.hostAccessModal;
+  if (!modal || modal.busy) return;
+  modal.busy = true;
+  modal.error = "";
+  hooks.renderModal();
+  try {
+    const res = await api.setHostMultiUser(modal.hostId, enabled);
+    if (S.hostAccessModal === modal) {
+      modal.access = res.access;
+      modal.busy = false;
+    }
+    showToast(enabled ? "Многопользовательский режим включён" : "Многопользовательский режим выключен");
+    await loadHosts(false);
+  } catch (error) {
+    if (S.hostAccessModal === modal) {
+      modal.busy = false;
+      modal.error = friendlyError(error);
+    }
+  }
+  hooks.renderModal();
+}
+
+export async function addHostMemberFromModal(): Promise<void> {
+  const modal = S.hostAccessModal;
+  if (!modal || modal.busy) return;
+  const userId = modal.memberInput.trim();
+  if (!userId) {
+    modal.error = "Введите email или ID пользователя";
+    hooks.renderModal();
+    return;
+  }
+  modal.busy = true;
+  modal.error = "";
+  hooks.renderModal();
+  try {
+    const res = await api.addHostMember(modal.hostId, userId);
+    if (S.hostAccessModal === modal) {
+      modal.access = res.access;
+      modal.memberInput = "";
+      modal.busy = false;
+    }
+    showToast("Пользователь добавлен");
+    await loadHosts(false);
+  } catch (error) {
+    if (S.hostAccessModal === modal) {
+      modal.busy = false;
+      modal.error = friendlyError(error);
+    }
+  }
+  hooks.renderModal();
+}
+
+export async function removeHostMemberFromModal(userId: string): Promise<void> {
+  const modal = S.hostAccessModal;
+  if (!modal || modal.busy || !userId) return;
+  modal.busy = true;
+  modal.error = "";
+  hooks.renderModal();
+  try {
+    const res = await api.removeHostMember(modal.hostId, userId);
+    if (S.hostAccessModal === modal) {
+      if (res.access) modal.access = res.access;
+      modal.busy = false;
+    }
+    showToast("Доступ пользователя отозван");
+    await loadHosts(false);
+  } catch (error) {
+    if (S.hostAccessModal === modal) {
+      modal.busy = false;
+      modal.error = friendlyError(error);
+    }
+  }
+  hooks.renderModal();
+}
+
+export async function leaveSharedHost(hostId: string): Promise<void> {
+  try {
+    await api.removeHostMember(hostId, "me");
+    if (S.chatHostId === hostId) {
+      S.chatHostId = "";
+      S.chatAgentId = "";
+    }
+    if (S.taskHostId === hostId) {
+      S.taskHostId = "";
+      S.taskAgentId = "";
+    }
+    showToast("Вы отключились от общего компьютера");
+    await loadHosts(true);
   } catch (error) {
     showToast(friendlyError(error), true);
   }

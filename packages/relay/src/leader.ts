@@ -396,6 +396,14 @@ export class LeaderEngine {
   private readonly runs = new Map<string, LeaderRun>();
   private readonly tasks = new Map<string, { run: LeaderRun; subtask: LeaderSubtaskState }>();
   private readonly deferredRestores = new Set<string>();
+  private readonly retryTimers = new Map<string, Set<NodeJS.Timeout>>();
+
+  private clearRetryTimers(runKey: string): void {
+    const timers = this.retryTimers.get(runKey);
+    if (!timers) return;
+    for (const timer of timers) clearTimeout(timer);
+    this.retryTimers.delete(runKey);
+  }
 
   constructor(private readonly deps: LeaderEngineDeps) {
     this.restoreRuns();
@@ -504,6 +512,7 @@ export class LeaderEngine {
     if (!run) return false;
     run.finalized = true;
     this.deferredRestores.delete(runKey);
+    this.clearRetryTimers(runKey);
     const toCancel: Array<{ hostId: string; relayTaskId: string }> = [];
     for (const sub of run.subtasks) {
       if (sub.relayTaskId && (sub.status === "running" || sub.status === "pending")) {
@@ -608,7 +617,18 @@ export class LeaderEngine {
     const runKey = `${room.id}:${parentTaskId}`;
     if (this.runs.has(runKey)) return { started: false, reason: "already-running", parentTaskId };
 
-    const executors = deriveLeaderExecutors(room.team, this.deps.hosts());
+    const hosts = this.deps.hosts();
+    const memberIds = new Set<string>([room.ownerId, ...room.members.map(member => member.userId)]);
+    const executors = deriveLeaderExecutors(room.team, hosts).filter(executor => {
+      const host = hosts.find(row => row.id === executor.hostId);
+      if (!host) return false;
+      if (host.ownerId && !memberIds.has(host.ownerId)) return false;
+      if (room.hostConsents !== undefined) {
+        const consented = Boolean(room.hostConsents[host.id]) || (host.id === room.hostId && host.ownerId === room.ownerId);
+        if (!consented) return false;
+      }
+      return true;
+    });
     const roomContext = await this.loadRoomContext(room.id);
     const plan = planLeaderSubtasks(task, executors, room.team, room.projectPath, roomContext);
     if (!plan.length) return { started: false, reason: "no-executors", parentTaskId };
@@ -738,12 +758,19 @@ export class LeaderEngine {
       const runKey = `${run.roomId}:${run.parentTaskId}`;
       this.log(`Leader: повтор подзадачи ${sub.roomTaskId ?? sub.plan.title} через ${delay} мс (попытка ${sub.attempts + 1}/${sub.plan.maxAttempts})`);
       const timer = setTimeout(() => {
+        this.retryTimers.get(runKey)?.delete(timer);
         if (this.runs.get(runKey) !== run || sub.status === "done" || sub.status === "error") return;
         void this.dispatch(run, sub)
           .then(() => this.finalizeIfDone(run))
           .catch(error => this.failSubtask(run, sub, `Не удалось повторить задачу: ${errorText(error)}`));
       }, delay);
       timer.unref?.();
+      let timers = this.retryTimers.get(runKey);
+      if (!timers) {
+        timers = new Set();
+        this.retryTimers.set(runKey, timers);
+      }
+      timers.add(timer);
       return;
     }
     await this.failSubtask(run, sub, message);
@@ -889,6 +916,7 @@ export class LeaderEngine {
     } catch (error) {
       this.log(`Leader: не удалось завершить задачу ${run.parentTaskId}: ${errorText(error)}`, true);
     }
+    this.clearRetryTimers(`${run.roomId}:${run.parentTaskId}`);
     this.runs.delete(`${run.roomId}:${run.parentTaskId}`);
     this.persist();
     if (artifact) this.deps.onRoomEvent?.(run.roomId, "knowledge.updated", { filename });

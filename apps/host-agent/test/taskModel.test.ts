@@ -26,7 +26,7 @@ it("injects model flags safely for exec harnesses without duplicating existing f
 });
 
 it("runs room tasks through AcpManager for ACP harnesses and streams output chunks", async () => {
-  const home = await mkdtemp(join(tmpdir(), "agentdeck-acp-task-"));
+  const home = await mkdtemp(join(tmpdir(), "osnova-deck-acp-task-"));
   tempDirs.push(home);
   const events: Array<{ topic: string; payload: Record<string, unknown> }> = [];
   const calls: Array<{ method: string; params: Record<string, unknown> }> = [];

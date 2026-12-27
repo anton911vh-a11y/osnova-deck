@@ -4,15 +4,15 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { findDeepLink, linuxAutostartEntry, parseDeepLink, tunnelLabel } from "./desktop-utils.ts";
-import { HostController, resolveAgentDeckHome } from "./host.ts";
-import type { ActionResult, DesktopState, PairInput, SettingsInput } from "./shared.ts";
+import { HostController, resolveOSnovaDeckHome } from "./host.ts";
+import type { ActionResult, DesktopState, PairInput, QrPairingStartInput, SettingsInput } from "./shared.ts";
 
-const PROTOCOL = "agentdeck";
-const APP_NAME = "AgentDeck Host";
+const PROTOCOL = "osnova-deck";
+const APP_NAME = "OSnova-deck Host";
 const launchedInBackground = process.argv.includes("--background");
 
 app.setName(APP_NAME);
-const agentHome = resolveAgentDeckHome();
+const agentHome = resolveOSnovaDeckHome();
 try {
   mkdirSync(agentHome, { recursive: true, mode: 0o700 });
   app.setPath("userData", join(agentHome, "desktop"));
@@ -51,8 +51,8 @@ function assetPath(name: string): string {
 
 function hostEntrypoint(): string {
   return app.isPackaged
-    ? join(process.resourcesPath, "host-agent", "bin", "agentdeck-host.mjs")
-    : resolve(__dirname, "..", "..", "host-agent", "bin", "agentdeck-host.mjs");
+    ? join(process.resourcesPath, "host-agent", "bin", "osnova-deck-host.mjs")
+    : resolve(__dirname, "..", "..", "host-agent", "bin", "osnova-deck-host.mjs");
 }
 
 function tunnelIcon(tunnel: string): Electron.NativeImage {
@@ -154,7 +154,7 @@ function updateTray(state: DesktopState): void {
     template.push({ label: `Relay: ${state.config.relayUrl}`, enabled: false });
     template.push({ label: `Агентов найдено: ${state.agents.length}`, enabled: false });
   }
-  template.push({ type: "separator" }, { label: "Открыть AgentDeck Host", click: () => showWindow() });
+  template.push({ type: "separator" }, { label: "Открыть OSnova-deck Host", click: () => showWindow() });
   if (state.paired) {
     template.push({ type: "separator" });
     if (state.agents.length) {
@@ -193,7 +193,7 @@ function updateTray(state: DesktopState): void {
       },
     },
     { type: "separator" },
-    { label: "Выйти из AgentDeck Host", click: () => app.quit() },
+    { label: "Выйти из OSnova-deck Host", click: () => app.quit() },
   );
   tray.setContextMenu(Menu.buildFromTemplate(template));
 }
@@ -217,7 +217,7 @@ function setupTray(): void {
 }
 
 function linuxAutostartPath(): string {
-  return join(homedir(), ".config", "autostart", "agentdeck-host.desktop");
+  return join(homedir(), ".config", "autostart", "osnova-deck-host.desktop");
 }
 
 function getAutoStartEnabled(): boolean {
@@ -289,6 +289,14 @@ function asPairInput(value: unknown): PairInput {
   return {
     relay: typeof input.relay === "string" ? input.relay : "",
     code: typeof input.code === "string" ? input.code : "",
+    name: typeof input.name === "string" ? input.name : "",
+  };
+}
+
+function asQrPairingInput(value: unknown): QrPairingStartInput {
+  const input = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  return {
+    relay: typeof input.relay === "string" ? input.relay : "",
     name: typeof input.name === "string" ? input.name : "",
   };
 }
@@ -370,6 +378,19 @@ function registerIpc(): void {
     await shell.openExternal(url.toString());
     return { ok: true };
   });
+  ipcMain.handle("host:access-get", () => controller.getAccess());
+  ipcMain.handle("host:access-multi-user", (_event, value: unknown) => controller.setMultiUser(Boolean(value)));
+  ipcMain.handle("host:access-remove-member", (_event, value: unknown) =>
+    controller.removeMember(typeof value === "string" ? value : ""));
+  ipcMain.handle("host:connect-code", () => controller.createConnectCode());
+  ipcMain.handle("host:qr-pair-start", (_event, value: unknown) =>
+    controller.startQrPairing(asQrPairingInput(value)));
+  ipcMain.handle("host:qr-pair-poll", async () => {
+    const result = await controller.pollQrPairing();
+    if (result.ok && result.status === "approved") pushState(true);
+    return result;
+  });
+  ipcMain.handle("host:qr-pair-cancel", () => controller.cancelQrPairing());
   ipcMain.handle("app:quit", () => {
     app.quit();
   });
@@ -480,7 +501,7 @@ if (!gotLock) {
   });
 
   app.on("window-all-closed", () => {
-    // AgentDeck Host stays alive in the tray until the user quits it explicitly.
+    // OSnova-deck Host stays alive in the tray until the user quits it explicitly.
   });
 
   app.on("before-quit", event => {

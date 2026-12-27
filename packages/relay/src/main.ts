@@ -5,7 +5,7 @@ import { createRelayServer } from "./server.ts";
 const dataDir = resolve(process.env.DATA_DIR ?? "data");
 const port = Number(process.env.PORT ?? "8787");
 if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("Invalid PORT");
-const defaultApk = resolve("dist", "agentdeck-debug.apk");
+const defaultApk = resolve("dist", "osnova-deck-debug.apk");
 const apkPath = process.env.APK_PATH ? resolve(process.env.APK_PATH) : (existsSync(defaultApk) ? defaultApk : undefined);
 const defaultDownloadDir = resolve("dist");
 const downloadDir = process.env.DOWNLOAD_DIR

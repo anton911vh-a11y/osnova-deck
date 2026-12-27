@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { basename, join, resolve, sep } from "node:path";
-import type { AgentInfo, RoomEvent, RoomKnowledgeDocument, RoomKnowledgeEntry, RoomMessage } from "@agentdeck/protocol";
+import type { AgentInfo, RoomEvent, RoomKnowledgeDocument, RoomKnowledgeEntry, RoomMessage } from "@osnova-deck/protocol";
 import { HostError, record, string, optionalString } from "./util.ts";
 
 const TTL_LOCK = 300_000;
@@ -268,7 +268,16 @@ export class RoomSpace {
   }
 
   private nextTaskId(taken: Set<string>): string {
-    let suffix = Date.now() % 1_000_000;
+    let maxSeq = 0;
+    for (const id of taken) {
+      const match = /^rtask-(\d{6})$/.exec(id);
+      if (match) {
+        const value = Number(match[1]);
+        if (value > maxSeq) maxSeq = value;
+      }
+    }
+    let suffix = (maxSeq + 1) % 1_000_000;
+    if (suffix === 0) suffix = 1;
     let id = `rtask-${String(suffix).padStart(6, "0")}`;
     while (taken.has(id)) {
       suffix = (suffix + 1) % 1_000_000;

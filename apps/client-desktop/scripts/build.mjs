@@ -42,4 +42,4 @@ await build({
 
 cpSync(join(appDir, "src", "renderer", "index.html"), join(dist, "renderer", "index.html"));
 cpSync(join(appDir, "src", "renderer", "styles.css"), join(dist, "renderer", "styles.css"));
-console.log(`AgentDeck Desktop built in ${dist}`);
+console.log(`OSnova-deck Desktop built in ${dist}`);

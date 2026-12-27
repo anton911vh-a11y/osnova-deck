@@ -1,5 +1,5 @@
 /**
- * AgentDeck shared wire contract v1.
+ * OSnova-deck shared wire contract v1.
  * See docs/PROTOCOL.md for the authoritative description.
  */
 import { randomBytes } from "node:crypto";
@@ -7,10 +7,10 @@ import { randomBytes } from "node:crypto";
 export const CONTRACT_VERSION = 1 as const;
 export const ACP_PROTOCOL_VERSION = 1 as const;
 
-export const SESSION_COOKIE = "ad_sess";
-export const HOST_ID_HEADER = "x-agentdeck-host-id";
-export const VERSION_HEADER = "x-agentdeck-version";
-export const UI_COOKIE_PREFIX = "ad_ui_";
+export const SESSION_COOKIE = "od_sess";
+export const HOST_ID_HEADER = "x-osnova-deck-host-id";
+export const VERSION_HEADER = "x-osnova-deck-version";
+export const UI_COOKIE_PREFIX = "od_ui_";
 
 export type IsoDate = string;
 
@@ -84,6 +84,16 @@ export interface AgentConfig {
   env?: Record<string, string>;
 }
 
+export type HostAccessRole = "owner" | "collaborator";
+
+export interface HostMember {
+  userId: string;
+  email: string;
+  displayName: string;
+  role: "collaborator";
+  addedAt: IsoDate;
+}
+
 export interface HostSummary {
   id: string;
   name: string;
@@ -93,6 +103,49 @@ export interface HostSummary {
   lastSeen?: IsoDate | null;
   pairedAt: IsoDate;
   agents: AgentInfo[];
+  ownerId?: string;
+  ownerName?: string;
+  accessRole?: HostAccessRole;
+  multiUser?: boolean;
+  members?: HostMember[];
+}
+
+export interface HostConnectCode {
+  hostId: string;
+  hostName: string;
+  code: string;
+  expiresAt: IsoDate;
+  multiUser: boolean;
+  connectUrl: string;
+  deepLink: string;
+}
+
+export interface HostAccessInfo {
+  hostId: string;
+  hostName: string;
+  ownerId: string;
+  ownerName: string;
+  ownerEmail?: string;
+  multiUser: boolean;
+  members: HostMember[];
+  accessRole?: HostAccessRole;
+}
+
+export interface HostPairingSessionStartResponse {
+  sessionId: string;
+  code: string;
+  pollSecret: string;
+  expiresAt: IsoDate;
+  connectUrl: string;
+  deepLink: string;
+}
+
+export interface HostPairingSessionPollResponse {
+  status: "pending" | "approved" | "expired";
+  hostId?: string;
+  hostToken?: string;
+  publicUrl?: string;
+  owner?: { id: string; displayName: string };
 }
 
 export interface HostInfo {
@@ -318,6 +371,7 @@ export interface TaskInfo {
   id: string;
   hostId: string;
   agentId: string;
+  createdBy?: string;
   status: "running" | "done" | "error" | "cancelled";
   exitCode?: number | null;
   startedAt: IsoDate;

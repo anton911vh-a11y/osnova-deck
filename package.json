@@ -1,5 +1,5 @@
 {
-  "name": "agentdeck",
+  "name": "osnova-deck",
   "private": true,
   "version": "0.0.42",
   "type": "module",
@@ -15,8 +15,8 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "build": "npm run build --workspaces --if-present",
-    "dev:relay": "npm run dev -w @agentdeck/relay",
-    "dev:host": "npm run dev -w @agentdeck/host-agent --",
+    "dev:relay": "npm run dev -w @osnova-deck/relay",
+    "dev:host": "npm run dev -w @osnova-deck/host-agent --",
     "e2e": "tsx scripts/e2e-local.ts"
   },
   "dependencies": {

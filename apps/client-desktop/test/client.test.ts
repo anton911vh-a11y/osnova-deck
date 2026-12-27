@@ -13,7 +13,7 @@ afterEach(() => {
 });
 
 function tempFile(): string {
-  const dir = mkdtempSync(join(tmpdir(), "agentdeck-client-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "osnova-deck-client-test-"));
   tempDirs.push(dir);
   return join(dir, "profiles.json");
 }
@@ -182,6 +182,73 @@ test("RelayClient coalesces concurrent 401 refreshes into a single refresh reque
     expect(second).toEqual({ hosts: [] });
     expect(refreshCount).toBe(1);
     expect(events.some(event => (event as { type?: string }).type === "session-expired")).toBe(false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("RelayClient exposes multi-user host access and QR connect endpoints", async () => {
+  const { RelayClient } = await import("../src/relay.ts");
+  const store = new ProfileStore(tempFile(), fakeCrypto);
+  const client = new RelayClient(store, () => {});
+  const internal = client as unknown as {
+    origin: string;
+    accessToken: string;
+    refreshToken: string;
+    user: { id: string; email: string; displayName: string; role: string };
+  };
+  internal.origin = "https://relay.example.com:8444";
+  internal.accessToken = "tok";
+  internal.refreshToken = "ref";
+  internal.user = { id: "u1", email: "owner@example.com", displayName: "Owner", role: "user" };
+
+  const calls: Array<{ method: string; url: string; body?: unknown }> = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ method, url, body });
+    if (url.endsWith("/v1/hosts/connect")) {
+      return new Response(JSON.stringify({ host: { id: "h1", name: "Lab" }, role: "collaborator", alreadyMember: false }), { status: 200 });
+    }
+    if (url.endsWith("/v1/pairing/host-sessions/approve")) {
+      return new Response(JSON.stringify({ host: { id: "h2", name: "Mac" } }), { status: 200 });
+    }
+    if (url.endsWith("/v1/hosts/h1/access") && method === "GET") {
+      return new Response(JSON.stringify({ access: { hostId: "h1", hostName: "Lab", ownerId: "u1", ownerName: "Owner", multiUser: true, members: [] } }), { status: 200 });
+    }
+    if (url.endsWith("/v1/hosts/h1/access") && method === "PATCH") {
+      return new Response(JSON.stringify({ access: { hostId: "h1", hostName: "Lab", ownerId: "u1", ownerName: "Owner", multiUser: true, members: [] } }), { status: 200 });
+    }
+    if (url.endsWith("/v1/hosts/h1/access/members") && method === "POST") {
+      return new Response(JSON.stringify({ access: { hostId: "h1", hostName: "Lab", ownerId: "u1", ownerName: "Owner", multiUser: true, members: [{ userId: "u2", email: "b@example.com", displayName: "B", role: "collaborator", addedAt: "2026-01-01T00:00:00Z" }] } }), { status: 200 });
+    }
+    if (url.endsWith("/v1/hosts/h1/access/members/u2") && method === "DELETE") {
+      return new Response(JSON.stringify({ access: { hostId: "h1", hostName: "Lab", ownerId: "u1", ownerName: "Owner", multiUser: true, members: [] } }), { status: 200 });
+    }
+    if (url.endsWith("/v1/hosts/h1/connect-code")) {
+      return new Response(JSON.stringify({ hostId: "h1", hostName: "Lab", code: "7K4M-9Q2P", expiresAt: "2026-12-31T00:00:00Z", multiUser: true, connectUrl: "https://relay.example.com:8444/connect?code=7K4M-9Q2P", deepLink: "osnova-deck://connect?relay=https%3A%2F%2Frelay.example.com%3A8444&code=7K4M-9Q2P&host=h1" }), { status: 201 });
+    }
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const joined = await client.connectHostByCode("7k4m-9q2p", "h1");
+    expect(joined.role).toBe("collaborator");
+    const approved = await client.approveHostPairing("abcd-efgh", true);
+    expect(approved.host.id).toBe("h2");
+    const access = await client.getHostAccess("h1");
+    expect(access.multiUser).toBe(true);
+    await client.setHostMultiUser("h1", true);
+    const added = await client.addHostMember("h1", "b@example.com");
+    expect(added.access.members).toHaveLength(1);
+    const removed = await client.removeHostMember("h1", "u2");
+    expect(removed.access?.members).toHaveLength(0);
+    const qr = await client.createHostConnectCode("h1");
+    expect(qr.code).toBe("7K4M-9Q2P");
+    expect(calls[0]).toMatchObject({ method: "POST", body: { code: "7K4M-9Q2P", hostId: "h1" } });
+    expect(calls[1]).toMatchObject({ method: "POST", body: { code: "ABCD-EFGH", multiUser: true } });
   } finally {
     globalThis.fetch = originalFetch;
   }

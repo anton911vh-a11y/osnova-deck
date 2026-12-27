@@ -16,7 +16,7 @@
 ## 2. Текущая картина (из кода и SPEC)
 
 - Каждый агент хранит сессии и историю **у себя**: DSH — `~/.dsh/storages/session_projcache/sessions/*.json` + `~/.dsh/sessions/*/<id>/session.v4.jsonl.zstd`; Antigravity — ACP `session/list`; Codex — `thread/list`; MultiTool — `~/.local/share/gigatool/opencode.db` (SQLite).
-- Задачи (prompts) живут в ACP-сессиях; exec-агенты — через `agentdeck-host exec`.
+- Задачи (prompts) живут в ACP-сессиях; exec-агенты — через `osnova-deck-host exec`.
 - Общей папки **нет**; каждый агент изолирован. Координация только через человека (Android UI) или ad-hoc.
 - В `CHATS.md` уже есть ограничение конкурентной записи: DSH держит `session.lock` (kernel-flock); Codex делает `thread/fork` при конфликте. Это — прообраз будущей координации.
 
@@ -27,7 +27,7 @@
 ###3.1 Корень
 
 ```
-~/.agentdeck/shared/
+~/.osnova-deck/shared/
   knowledge/        # общие знания (read-mostly)
   tasks/            # очередь и реестр задач
   locks/            # блокировки (advisory)
@@ -288,7 +288,7 @@
 
 ## 8. Проверка (acceptance)
 
-1. **Каталог из ≥4 моделей** (Claude Code, Antigravity, Codex, DeepSeek Harness) на одной машине; `shared/` в `~/.agentdeck/shared/`.
+1. **Каталог из ≥4 моделей** (Claude Code, Antigravity, Codex, DeepSeek Harness) на одной машине; `shared/` в `~/.osnova-deck/shared/`.
 2. Человек выбирает старшего (любая модель) и отмечает подчинённых чекбоксами (модели и/или целый Harness) → `team.assigned` записан в `registry.json`.
 3. Создать `task-001` (build APK) → старший раздал ветки **только среди отмеченных подчинённых**; невыбранные агенты не получили ни одной задачи.
 4. Ветки (`task-001.1`, `.2`, …) взяты в работу; для ветки без подходящего подчинённого её берёт сам старший (если есть capability), иначе `task.unassigned`.

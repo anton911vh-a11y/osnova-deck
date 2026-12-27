@@ -1,9 +1,9 @@
 # ACP bridge
 
-`@agentdeck/acp-bridge` runs one ACP v1 subprocess per hub and shares it across remote clients. It uses newline-delimited UTF-8 JSON-RPC over the subprocess's stdin and stdout.
+`@osnova-deck/acp-bridge` runs one ACP v1 subprocess per hub and shares it across remote clients. It uses newline-delimited UTF-8 JSON-RPC over the subprocess's stdin and stdout.
 
 ```ts
-import { AcpHub } from "@agentdeck/acp-bridge";
+import { AcpHub } from "@osnova-deck/acp-bridge";
 
 const hub = new AcpHub({
   spec: { id: "agent", name: "My agent", command: "/path/to/agent", args: ["acp"] },
@@ -19,7 +19,7 @@ hub.detach("mobile");
 await hub.stop();
 ```
 
-- `start()` returns `{ initialize }` with the agent's capabilities. Concurrent starts and attachments share one initialization. The hub negotiates ACP v1 with empty client capabilities and defaults to client identity `AgentDeck` version `1.0.0`. Set `clientInfo` to override that identity. `spec.env` overlays the inherited environment and `spec.cwd` sets the subprocess working directory.
+- `start()` returns `{ initialize }` with the agent's capabilities. Concurrent starts and attachments share one initialization. The hub negotiates ACP v1 with empty client capabilities and defaults to client identity `OSnova-deck` version `1.0.0`. Set `clientInfo` to override that identity. `spec.env` overlays the inherited environment and `spec.cwd` sets the subprocess working directory.
 - `attach(channel)`, `detach(id)`, and `channelIds()` manage clients. Deliver each inbound frame through `receive(id, line)`. The hub remaps request IDs, returns each response to the originating attachment, and broadcasts agent notifications. Client `initialize` requests receive the cached initialization result. Detaching a client calls its `closed()` callback and leaves the agent running.
 - `request(method, params?, timeoutMs?)` issues a host-side JSON-RPC request and returns its result. The request timeout defaults to 120 seconds. Upstream RPC errors retain their code, message, and data. `listSessions(cwd?)` wraps `session/list` and returns `{ sessions: [] }` if listing is unavailable. `closeSession(sessionId)` sends `session/close`.
 - `validateCwd`, when configured, runs for `session/new` and `session/resume` from either a channel or the host API. Throw an error with a message suitable for the remote client.
@@ -37,4 +37,4 @@ await hub.stop();
 | `x/sessions` | Optional `{ cwd }` | `{ sessions }` from `listSessions` |
 | `x/transcript` | `{ sessionId, afterSeq? }` | `{ entries, nextSeq }` |
 
-Run `npx vitest run` and `npx tsc -p tsconfig.json` from this package. From the repository root, run `npx tsx scripts/probe-acp.ts` to probe both installed agents or append `dsh` or `agy` to select one. Set `AGENTDECK_REAL_PROMPT=1` to include a real model prompt and stream its updates.
+Run `npx vitest run` and `npx tsc -p tsconfig.json` from this package. From the repository root, run `npx tsx scripts/probe-acp.ts` to probe both installed agents or append `dsh` or `agy` to select one. Set `OSNOVA_DECK_REAL_PROMPT=1` to include a real model prompt and stream its updates.

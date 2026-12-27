@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { prepareSpawn } from "@agentdeck/acp-bridge";
+import { prepareSpawn } from "@osnova-deck/acp-bridge";
 import { isTemporaryCwd } from "../src/chats/types.ts";
 import { detectPlatform } from "../src/cli.ts";
 import { discoverAntigravity } from "../src/antigravityAgent.ts";
@@ -12,7 +12,7 @@ import { findExecutable, isWithinRoot, windowsExtraBins } from "../src/util.ts";
 
 let home: string;
 beforeEach(() => {
-  home = mkdtempSync(join(tmpdir(), "agentdeck-win-"));
+  home = mkdtempSync(join(tmpdir(), "osnova-deck-win-"));
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -46,10 +46,10 @@ describe("Windows compatibility", () => {
   });
 
   it("generates hidden Windows VBScript launcher and service file path", () => {
-    expect(serviceFile("win32", "C:\\Users\\u\\.agentdeck")).toBe("C:\\Users\\u\\.agentdeck\\service\\agentdeck-host.vbs");
-    const script = serviceContents("win32", "C:\\repo\\apps\\host-agent\\bin\\agentdeck-host.mjs", "C:\\Users\\u\\.agentdeck", "C:\\repo");
+    expect(serviceFile("win32", "C:\\Users\\u\\.osnova-deck")).toBe("C:\\Users\\u\\.osnova-deck\\service\\osnova-deck-host.vbs");
+    const script = serviceContents("win32", "C:\\repo\\apps\\host-agent\\bin\\osnova-deck-host.mjs", "C:\\Users\\u\\.osnova-deck", "C:\\repo");
     expect(script).toContain('CreateObject("WScript.Shell")');
-    expect(script).toContain('env("AGENTDECK_HOME") = "C:\\Users\\u\\.agentdeck"');
+    expect(script).toContain('env("OSNOVA_DECK_HOME") = "C:\\Users\\u\\.osnova-deck"');
     expect(script).toContain("0, True");
   });
 

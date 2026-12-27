@@ -2,7 +2,7 @@ import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "n
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import type { JsonRpcMessage, JsonRpcRequest, JsonRpcResponse } from "@agentdeck/protocol";
+import type { JsonRpcMessage, JsonRpcRequest, JsonRpcResponse } from "@osnova-deck/protocol";
 import type { AcpAgentSpec } from "./index.js";
 import { AcpProcessError, parseLine } from "./rpc.js";
 

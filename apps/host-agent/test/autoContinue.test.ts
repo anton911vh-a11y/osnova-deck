@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { AgentQuotaInfo } from "@agentdeck/protocol";
+import type { AgentQuotaInfo } from "@osnova-deck/protocol";
 import { loadAgentPrefs } from "../src/config.ts";
 import {
   AutoContinueManager, detectLimitExhaustion, enrichQuotaWithWarnings, matchesLimitPattern,
@@ -11,8 +11,8 @@ import {
 
 let home: string;
 beforeEach(async () => {
-  home = await mkdtemp(join(tmpdir(), "agentdeck-autocontinue-test-"));
-  vi.stubEnv("AGENTDECK_HOME", home);
+  home = await mkdtemp(join(tmpdir(), "osnova-deck-autocontinue-test-"));
+  vi.stubEnv("OSNOVA_DECK_HOME", home);
 });
 afterEach(async () => {
   vi.useRealTimers();

@@ -4,7 +4,7 @@ import { access, realpath, stat } from "node:fs/promises";
 import { delimiter, isAbsolute, relative, resolve, sep, win32 } from "node:path";
 import { homedir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
-import { killWinProcessTree, prepareSpawn } from "@agentdeck/acp-bridge";
+import { killWinProcessTree, prepareSpawn } from "@osnova-deck/acp-bridge";
 
 export { killWinProcessTree, prepareSpawn };
 
@@ -99,7 +99,7 @@ export function isWithinRoot(canonical: string, canonicalRoot: string, platform:
 }
 
 const SENSITIVE_PATH_SEGMENTS = new Set([
-  ".ssh", ".gnupg", ".aws", ".agentdeck", ".dsh", ".kube", ".claude", ".codex", "keychains",
+  ".ssh", ".gnupg", ".aws", ".osnova-deck", ".dsh", ".kube", ".claude", ".codex", "keychains",
 ]);
 
 export function isSensitivePath(targetPath: string): boolean {

@@ -17,10 +17,10 @@ beforeEach(() => {
   mocks.fromPartition.mockReturnValue({ clearStorageData: mocks.clearStorageData });
 });
 
-test("clearing the web UI session wipes the persist:agentdeck-ui partition", () => {
+test("clearing the web UI session wipes the persist:osnova-deck-ui partition", () => {
   clearWebUiSession();
   expect(mocks.fromPartition).toHaveBeenCalledWith(WEB_UI_PARTITION);
-  expect(WEB_UI_PARTITION).toBe("persist:agentdeck-ui");
+  expect(WEB_UI_PARTITION).toBe("persist:osnova-deck-ui");
   expect(mocks.clearStorageData).toHaveBeenCalledTimes(1);
 });
 

@@ -1,9 +1,9 @@
 import { tmpdir } from "node:os";
-import type { AcpSessionUpdate } from "@agentdeck/protocol";
+import type { AcpSessionUpdate } from "@osnova-deck/protocol";
 import type {
   AgentQuotaInfo, ChatBranchRequest, ChatImageAttachment, ChatMessage, ChatNewRequest, ChatNewResult, ChatOpenResult,
   ChatSummary, PermissionMode, SubagentSettings,
-} from "@agentdeck/protocol";
+} from "@osnova-deck/protocol";
 
 export const PERMISSION_MODE_OPTIONS = [
   { value: "plan", name: "По плану", description: "Только анализ и составление плана без изменений" },
@@ -174,7 +174,7 @@ export function isTemporaryCwd(cwd: string): boolean {
   return /^(\/tmp|\/var\/folders\/|\/private\/var\/folders\/)/.test(cwd)
     || /[\\/]AppData[\\/]Local[\\/]Temp([\\/]|$)/i.test(cwd)
     || /^[a-z]:[\\/]Windows[\\/]Temp([\\/]|$)/i.test(cwd)
-    || /agentdeck-(e2e|chats|android|host)/i.test(cwd)
+    || /osnova-deck-(e2e|chats|android|host)/i.test(cwd)
     || cwd === "/"
     || /^[a-z]:[\\/]?$/i.test(cwd);
 }

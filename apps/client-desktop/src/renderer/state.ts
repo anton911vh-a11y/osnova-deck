@@ -1,17 +1,17 @@
 import type {
   AdminUserSummary, AgentInfo, AgentQuota, AttachedFile, AuthState, BootstrapData, ChatImage, ChatOpenResult, ChatSummary,
   CheckpointDiffResult, CheckpointInfo, DesktopBridge, GuestLinkInfo, GuestPendingRequest, HandoffPacket, HealthInfo,
-  HostLogs, HostSummary, ListeningPort, PairingInfo, PrEvaluationInfo, PrWatchInfo, Room, RoomEvent, RoomInvitationView,
+  HostAccessInfo, HostConnectCode, HostLogs, HostSummary, ListeningPort, PairingInfo, PrEvaluationInfo, PrWatchInfo, Room, RoomEvent, RoomInvitationView,
   RoomMessage, RoomTeam, RoomTeamActor, RoomTeamCatalog, TaskInfo, WorkspaceBrowseResult, WorktreeInfo,
 } from "../shared.ts";
 
 declare global {
-  interface Window { agentdeck: DesktopBridge }
+  interface Window { osnovaDeck: DesktopBridge }
 }
 
 import { tauriBridge } from "./tauriBridge.ts";
 
-export const api: DesktopBridge = window.agentdeck ?? tauriBridge();
+export const api: DesktopBridge = window.osnovaDeck ?? tauriBridge();
 
 export type View = "hosts" | "chat" | "tasks" | "settings" | "rooms";
 export type AcpState = "idle" | "connecting" | "open" | "closed" | "error";
@@ -289,6 +289,28 @@ export interface HandoffModalState {
   packet: HandoffPacket | null;
 }
 
+export interface HostAccessModalState {
+  hostId: string;
+  hostName: string;
+  access: HostAccessInfo | null;
+  connect: HostConnectCode | null;
+  memberInput: string;
+  userQuery: string;
+  serverUsers: AdminUserSummary[];
+  loadingUsers: boolean;
+  usersError: string;
+  loading: boolean;
+  busy: boolean;
+  error: string;
+}
+
+export interface ConnectHostModalState {
+  input: string;
+  multiUser: boolean;
+  busy: boolean;
+  error: string;
+}
+
 export interface GuestModalState {
   roomId?: string;
   threadId?: string;
@@ -372,6 +394,8 @@ export interface State {
   authHealthBusy: boolean;
 
   pairingModal: PairingModalState | null;
+  connectHostModal: ConnectHostModalState | null;
+  hostAccessModal: HostAccessModalState | null;
   workspacesModal: WorkspacesModalState | null;
   logsModal: LogsModalState | null;
   renameModal: RenameModalState | null;
@@ -455,6 +479,8 @@ export const S: State = {
   authHealthBusy: false,
 
   pairingModal: null,
+  connectHostModal: null,
+  hostAccessModal: null,
   workspacesModal: null,
   logsModal: null,
   renameModal: null,

@@ -1,15 +1,15 @@
-# AgentDeck Host Agent
+# OSnova-deck Host Agent
 
-Демон запускается на компьютере с агентами и открывает исходящий туннель к Relay. Для публичного Relay укажите HTTPS. Для локального теста можно явно указать HTTP. На хосте входящий порт AgentDeck не нужен.
+Демон запускается на компьютере с агентами и открывает исходящий туннель к Relay. Для публичного Relay укажите HTTPS. Для локального теста можно явно указать HTTP. На хосте входящий порт OSnova-deck не нужен.
 
 ## Быстрый старт
 
 Из корня репозитория после установки зависимостей workspace:
 
 ```sh
-npm run build -w @agentdeck/host-agent
-./apps/host-agent/bin/agentdeck-host.mjs pair 7K4M-9Q2P --relay https://relay.example.com --name "Рабочий Mac"
-./apps/host-agent/bin/agentdeck-host.mjs run
+npm run build -w @osnova-deck/host-agent
+./apps/host-agent/bin/osnova-deck-host.mjs pair 7K4M-9Q2P --relay https://relay.example.com --name "Рабочий Mac"
+./apps/host-agent/bin/osnova-deck-host.mjs run
 ```
 
 Возьмите одноразовый код в приложении. Команда `pair` печатает ID хоста. В другом терминале команда `status` покажет параметры пары, состояние туннеля и список агентов. Для остановки демона на переднем плане нажмите Ctrl+C. При кратком разрыве связи демон переподключается и сохраняет запущенные ACP-процессы и задачи.
@@ -19,11 +19,11 @@ npm run build -w @agentdeck/host-agent
 ## Автозапуск
 
 ```sh
-./apps/host-agent/bin/agentdeck-host.mjs install-service --start
-./apps/host-agent/bin/agentdeck-host.mjs uninstall-service
+./apps/host-agent/bin/osnova-deck-host.mjs install-service --start
+./apps/host-agent/bin/osnova-deck-host.mjs uninstall-service
 ```
 
-На macOS используется пользовательский LaunchAgent `~/Library/LaunchAgents/com.agentdeck.host.plist`. В Linux используется `~/.config/systemd/user/agentdeck-host.service`. На Windows регистрируется фоновая задача `AgentDeckHost` в Планировщике заданий (при входе в систему, без консольного окна и без прав администратора). Без `--start` установка готовит запуск при следующем входе. Устанавливайте службу из постоянного каталога репозитория. Служба использует текущие `PATH`, `AGENTDECK_HOME` и `DSH_HOME`, если они заданы.
+На macOS используется пользовательский LaunchAgent `~/Library/LaunchAgents/com.osnovadeck.host.plist`. В Linux используется `~/.config/systemd/user/osnova-deck-host.service`. На Windows регистрируется фоновая задача `OSnovaDeckHost` в Планировщике заданий (при входе в систему, без консольного окна и без прав администратора). Без `--start` установка готовит запуск при следующем входе. Устанавливайте службу из постоянного каталога репозитория. Служба использует текущие `PATH`, `OSNOVA_DECK_HOME` и `DSH_HOME`, если они заданы.
 
 ## Windows (быстрая установка)
 
@@ -43,7 +43,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -Code 7K4M-
 - Gemini обнаруживается в `PATH` и запускается как exec-задача. Свой агент можно добавить через API Relay или поле `agents` локального конфига.
 - `allowedWorkspaces` задаёт разрешённые корни для рабочих каталогов. По умолчанию это домашний каталог, его `Documents`, `Desktop` и `Projects`, а также каталог, из которого выполнена привязка. После ручной правки конфига перезапустите демон.
 
-Данные хранятся в `~/.agentdeck` или в каталоге из `AGENTDECK_HOME`. Конфиг `config.json` содержит токен и сохраняется с правами `0600`. Логи находятся в `logs/host.log`, транскрипты в `transcripts/`, последние 50 exec-задач в `tasks.json`.
+Данные хранятся в `~/.osnova-deck` или в каталоге из `OSNOVA_DECK_HOME`. Конфиг `config.json` содержит токен и сохраняется с правами `0600`. Логи находятся в `logs/host.log`, транскрипты в `transcripts/`, последние 50 exec-задач в `tasks.json`.
 
 ```sh
 cd apps/host-agent

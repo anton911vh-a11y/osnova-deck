@@ -4,15 +4,15 @@ import { join } from "node:path";
 import { AcpManager } from "../apps/host-agent/src/acpManager.ts";
 import { discoverAgents, type Agent } from "../apps/host-agent/src/agentRegistry.ts";
 import { CodexChats } from "../apps/host-agent/src/chats/codexChats.ts";
-import { parseLine } from "@agentdeck/acp-bridge";
-import { isNotification, type ChatListResult, type ChatNewResult, type ChatOpenResult } from "@agentdeck/protocol";
+import { parseLine } from "@osnova-deck/acp-bridge";
+import { isNotification, type ChatListResult, type ChatNewResult, type ChatOpenResult } from "@osnova-deck/protocol";
 
-const home = await mkdtemp(join(tmpdir(), "agentdeck-chats-"));
-const previousHome = process.env.AGENTDECK_HOME;
-process.env.AGENTDECK_HOME = home;
+const home = await mkdtemp(join(tmpdir(), "osnova-deck-chats-"));
+const previousHome = process.env.OSNOVA_DECK_HOME;
+process.env.OSNOVA_DECK_HOME = home;
 const logger = { debug() {}, info() {}, warn: console.warn, error: console.error };
 const manager = new AcpManager(home, [homedir(), tmpdir()], () => {}, logger);
-const realPrompt = process.env.AGENTDECK_REAL_PROMPT === "1";
+const realPrompt = process.env.OSNOVA_DECK_REAL_PROMPT === "1";
 
 function snippet(text: string | undefined) {
   return JSON.stringify((text ?? "").replace(/\s+/g, " ").trim().slice(0, 76));
@@ -142,7 +142,7 @@ try {
   }
 } finally {
   await manager.shutdown();
-  if (previousHome === undefined) delete process.env.AGENTDECK_HOME;
-  else process.env.AGENTDECK_HOME = previousHome;
+  if (previousHome === undefined) delete process.env.OSNOVA_DECK_HOME;
+  else process.env.OSNOVA_DECK_HOME = previousHome;
   await rm(home, { recursive: true, force: true });
 }

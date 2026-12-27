@@ -1,4 +1,8 @@
-import type { ActionResult, AgentDeckBridge, AgentView, DesktopState } from "../shared.ts";
+import { qrSvg } from "@osnova-deck/protocol/qr";
+import type {
+  AccessResult, ActionResult, AgentView, ConnectCodeResult, DesktopState, HostAccessInfo,
+  HostConnectCode, OSnovaDeckBridge, QrPairingPollResult, QrPairingSessionView, QrPairingStartResult,
+} from "../shared.ts";
 
 interface TauriGlobal {
   core?: { invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T> };
@@ -6,11 +10,11 @@ interface TauriGlobal {
 }
 
 declare global {
-  interface Window { agentdeck?: AgentDeckBridge; __TAURI__?: TauriGlobal }
+  interface Window { osnovaDeck?: OSnovaDeckBridge; __TAURI__?: TauriGlobal }
 }
 
-function createBridge(): AgentDeckBridge {
-  if (window.agentdeck) return window.agentdeck;
+function createBridge(): OSnovaDeckBridge {
+  if (window.osnovaDeck) return window.osnovaDeck;
   const tauri = window.__TAURI__;
   if (tauri?.core?.invoke) {
     const invoke = tauri.core.invoke;
@@ -34,10 +38,17 @@ function createBridge(): AgentDeckBridge {
       openLogsFolder: () => invoke<ActionResult>("logs_open_folder"),
       copyText: text => navigator.clipboard?.writeText(text).then(() => ({ ok: true }), () => ({ ok: false, error: "Clipboard unavailable" })) ?? Promise.resolve({ ok: false }),
       openExternal: url => invoke<ActionResult>("app_open_external", { url }),
+      getAccess: () => invoke<AccessResult>("host_access_get"),
+      setMultiUser: enabled => invoke<AccessResult>("host_access_set_multi_user", { enabled }),
+      removeMember: userId => invoke<ActionResult & AccessResult>("host_access_remove_member", { userId }),
+      createConnectCode: () => invoke<ConnectCodeResult>("host_connect_code_create"),
+      startQrPairing: input => invoke<QrPairingStartResult>("host_qr_pairing_start", { input }),
+      pollQrPairing: () => invoke<QrPairingPollResult>("host_qr_pairing_poll"),
+      cancelQrPairing: () => invoke<ActionResult>("host_qr_pairing_cancel"),
       quit: () => invoke<void>("app_quit"),
     };
   }
-  throw new Error("AgentDeck desktop bridge is unavailable");
+  throw new Error("OSnova-deck desktop bridge is unavailable");
 }
 
 const api = createBridge();
@@ -45,8 +56,24 @@ const byId = <T extends HTMLElement>(id: string): T => document.getElementById(i
 
 let state: DesktopState | null = null;
 let currentView: "dashboard" | "logs" | "settings" = "dashboard";
+let obMode: "qr" | "code" = "qr";
 let localPairing = false;
 let pairError = "";
+let obQrBusy = false;
+let obQrError = "";
+let obQrSession: QrPairingSessionView | null = null;
+let obQrPollTimer: number | undefined;
+let obQrPollInFlight = false;
+let hostAccess: HostAccessInfo | null = null;
+let accessLoading = false;
+let accessSaving = false;
+let accessError = "";
+let connectCode: HostConnectCode | null = null;
+let connectLoading = false;
+let connectError = "";
+let qrZoomOpen = false;
+let loadedHostKey = "";
+let accessPollTimer: number | undefined;
 let confirmUnpair = false;
 let autoPairKey = "";
 let toastTimer: number | undefined;
@@ -164,23 +191,80 @@ function workspacesHtml(current: DesktopState, removable: boolean): string {
     </div>`).join("");
 }
 
+function safeQrSvg(payload: string, label: string): string {
+  try {
+    return qrSvg(payload, { margin: 4, dark: "#0f172a", light: "#ffffff", label });
+  } catch {
+    return '<div class="empty-state">Не удалось сформировать QR-код</div>';
+  }
+}
+
+function isExpired(iso: string | undefined): boolean {
+  if (!iso) return false;
+  const ts = Date.parse(iso);
+  return !Number.isNaN(ts) && ts <= Date.now();
+}
+
+function stopObQrPolling(): void {
+  if (obQrPollTimer !== undefined) {
+    window.clearInterval(obQrPollTimer);
+    obQrPollTimer = undefined;
+  }
+}
+
+function startObQrPolling(): void {
+  stopObQrPolling();
+  obQrPollTimer = window.setInterval(() => {
+    void pollOnboardingQr();
+  }, 2_000);
+}
+
+function stopAccessPolling(): void {
+  if (accessPollTimer !== undefined) {
+    window.clearInterval(accessPollTimer);
+    accessPollTimer = undefined;
+  }
+}
+
+function startAccessPolling(): void {
+  if (accessPollTimer !== undefined) return;
+  accessPollTimer = window.setInterval(() => {
+    if (!state?.paired) return;
+    if (currentView === "dashboard" && !accessLoading) {
+      void loadHostAccess(true);
+    }
+    if (connectCode && isExpired(connectCode.expiresAt) && !connectLoading) {
+      void refreshConnectCode(true);
+    }
+  }, 15_000);
+}
+
 function renderOnboarding(current: DesktopState): void {
   byId("onboarding").classList.remove("hidden");
   byId("app-shell").classList.add("hidden");
-  document.title = "AgentDeck Host — Подключение";
+  document.title = "OSnova-deck Host — Подключение";
   const relay = byId<HTMLInputElement>("ob-relay");
   const code = byId<HTMLInputElement>("ob-code");
   const name = byId<HTMLInputElement>("ob-name");
+  const qrRelay = byId<HTMLInputElement>("ob-qr-relay");
+  const qrName = byId<HTMLInputElement>("ob-qr-name");
   setText(byId("ob-version"), current.appVersion);
-  if (!name.value) name.value = current.machineName;
+  const fallbackName = current.machineName || "OSnova-deck Host";
+  if (!name.value) name.value = fallbackName;
+  if (!qrName.value) qrName.value = fallbackName;
 
   const banner = byId("deeplink-banner");
   if (current.deepLink) {
+    obMode = "code";
     banner.classList.remove("hidden");
     setText(byId("deeplink-text"), `${current.deepLink.relay} · код ${current.deepLink.code}`);
     relay.value = current.deepLink.relay;
+    qrRelay.value = current.deepLink.relay;
     code.value = current.deepLink.code;
-    if (current.deepLink.name) name.value = current.deepLink.name;
+    if (current.deepLink.name) {
+      name.value = current.deepLink.name;
+      qrName.value = current.deepLink.name;
+    }
     const key = `${current.deepLink.relay}|${current.deepLink.code}|${current.deepLink.name ?? ""}`;
     if (autoPairKey !== key && !localPairing) {
       autoPairKey = key;
@@ -191,6 +275,37 @@ function renderOnboarding(current: DesktopState): void {
     banner.classList.add("hidden");
   }
 
+  byId("ob-tab-qr").classList.toggle("active", obMode === "qr");
+  byId("ob-tab-code").classList.toggle("active", obMode === "code");
+  byId("ob-qr-panel").classList.toggle("hidden", obMode !== "qr");
+  byId("pair-form").classList.toggle("hidden", obMode !== "code");
+
+  // QR onboarding tab state
+  const qrInputs = byId("ob-qr-inputs");
+  const qrActive = byId("ob-qr-active");
+  const qrErrEl = byId("ob-qr-error");
+  if (obQrSession) {
+    qrInputs.classList.add("hidden");
+    qrActive.classList.remove("hidden");
+    setHtml(byId("ob-qr-svg"), safeQrSvg(obQrSession.connectUrl, `QR-код привязки ${obQrSession.code}`));
+    setText(byId("ob-qr-code"), obQrSession.code);
+    setText(byId("ob-qr-status"), obQrError || "Наведите камеру телефона на QR-код и подтвердите привязку…");
+    setText(byId("ob-qr-expires"), `Код действует до ${formatDate(obQrSession.expiresAt)}`);
+  } else {
+    qrInputs.classList.remove("hidden");
+    qrActive.classList.add("hidden");
+    byId<HTMLButtonElement>("ob-qr-start").disabled = obQrBusy;
+    byId("ob-qr-spinner").classList.toggle("hidden", !obQrBusy);
+    setText(byId("ob-qr-start-label"), obQrBusy ? "Создаём QR-код…" : "Показать QR-код");
+    if (obQrError) {
+      qrErrEl.classList.remove("hidden");
+      setText(qrErrEl, obQrError);
+    } else {
+      qrErrEl.classList.add("hidden");
+    }
+  }
+
+  // Manual code tab state
   const busy = localPairing || current.busy === "pair";
   byId<HTMLButtonElement>("ob-submit").disabled = busy;
   byId("ob-spinner").classList.toggle("hidden", !busy);
@@ -314,6 +429,104 @@ function renderDashboard(current: DesktopState): void {
 
   setHtml(byId("workspaces-list"), workspacesHtml(current, true));
   setHtml(byId("recent-logs"), logHtml(current.logs, 9));
+  renderConnectAndAccess();
+}
+
+function renderConnectAndAccess(): void {
+  const multiEnabled = Boolean(hostAccess?.multiUser);
+  const subText = multiEnabled
+    ? "Многопользовательский режим включён — другие пользователи могут отсканировать QR-код и подключиться со своими аккаунтами."
+    : "Наведите камеру телефона, чтобы открыть этот ПК в вашем аккаунте владельца. Включите многопользовательский режим справа, чтобы подключать других.";
+  setText(byId("connect-qr-sub"), subText);
+
+  const zoomBtn = byId<HTMLButtonElement>("btn-qr-zoom");
+  const refreshBtn = byId<HTMLButtonElement>("btn-qr-refresh");
+  refreshBtn.disabled = connectLoading;
+  zoomBtn.disabled = !connectCode;
+
+  const qrBody = byId("connect-qr-body");
+  if (connectLoading && !connectCode) {
+    setHtml(qrBody, '<div class="empty-state" style="width:100%"><b>Генерируем QR-код…</b>Запрашиваем временный код подключения у Relay.</div>');
+  } else if (connectCode) {
+    const expired = isExpired(connectCode.expiresAt);
+    const svg = safeQrSvg(connectCode.connectUrl, `QR-код подключения ${connectCode.code}`);
+    setHtml(qrBody, `
+      <div class="qr-frame clickable" data-action="qr-zoom" title="Нажмите, чтобы увеличить QR-код">${svg}</div>
+      <div class="qr-info">
+        <span class="qr-mode-pill ${multiEnabled ? "multi" : ""}">${multiEnabled ? "Несколько пользователей" : "Только владелец"}</span>
+        <div class="qr-code-badge">${esc(connectCode.code)}</div>
+        <div class="qr-meta-line">${expired ? "Срок кода истёк — нажмите «Обновить QR»" : `Действует до ${esc(formatDate(connectCode.expiresAt))}`}</div>
+        ${connectError ? `<div class="form-error" style="margin:0">${esc(connectError)}</div>` : ""}
+        <div class="qr-actions">
+          <button class="btn btn-small" type="button" data-action="qr-copy-url">Копировать ссылку</button>
+          <button class="btn btn-small" type="button" data-action="qr-copy-code">Копировать код</button>
+        </div>
+      </div>`);
+  } else {
+    setHtml(qrBody, `
+      <div class="empty-state" style="width:100%">
+        <b>QR-код пока не загружен</b>
+        ${esc(connectError || "Нажмите «Обновить QR», чтобы создать код подключения с телефона.")}
+      </div>`);
+  }
+
+  // Zoom modal
+  const modal = byId("qr-modal");
+  if (qrZoomOpen && connectCode) {
+    modal.classList.remove("hidden");
+    setText(byId("qr-modal-sub"), multiEnabled
+      ? "Многопользовательский режим включён — любой приглашённый пользователь может отсканировать этот код"
+      : "Наведите камеру телефона, чтобы подключиться к этому компьютеру");
+    setHtml(byId("qr-modal-svg"), safeQrSvg(connectCode.connectUrl, `Увеличенный QR-код ${connectCode.code}`));
+    setText(byId("qr-modal-code"), connectCode.code);
+    setText(byId("qr-modal-expires"), `Действует до ${formatDate(connectCode.expiresAt)}`);
+  } else {
+    modal.classList.add("hidden");
+  }
+
+  // Multi-user access card
+  const ownerLine = hostAccess
+    ? `Владелец: ${hostAccess.ownerName || hostAccess.ownerEmail || hostAccess.ownerId}${hostAccess.ownerEmail && hostAccess.ownerName && hostAccess.ownerName !== hostAccess.ownerEmail ? ` (${hostAccess.ownerEmail})` : ""}`
+    : "Несколько пользователей могут подключаться к этому ПК под своими аккаунтами.";
+  setText(byId("access-owner-line"), ownerLine);
+
+  const toggle = byId<HTMLInputElement>("toggle-multiuser");
+  toggle.disabled = accessSaving || (!hostAccess && accessLoading);
+  if (document.activeElement !== toggle && hostAccess) {
+    toggle.checked = Boolean(hostAccess.multiUser);
+  }
+  byId<HTMLButtonElement>("btn-access-refresh").disabled = accessLoading || accessSaving;
+
+  const errEl = byId("access-error");
+  if (accessError) {
+    errEl.classList.remove("hidden");
+    setText(errEl, accessError);
+  } else {
+    errEl.classList.add("hidden");
+  }
+
+  const members = hostAccess?.members ?? [];
+  setText(byId("members-count"), String(members.length));
+  setHtml(byId("members-list"), members.length ? members.map(member => {
+    const label = member.displayName || member.email || member.userId;
+    const sub = [member.email && member.email !== label ? member.email : "", member.addedAt ? `с ${formatDate(member.addedAt)}` : ""]
+      .filter(Boolean).join(" · ");
+    return `
+      <div class="member-row">
+        <div class="member-avatar">${esc(label.trim().charAt(0).toUpperCase() || "U")}</div>
+        <div class="member-main">
+          <div class="member-name">${esc(label)}</div>
+          <div class="member-sub">${esc(sub || "Участник")}</div>
+        </div>
+        <button class="btn btn-small btn-ghost" type="button" data-action="remove-member" data-user-id="${esc(member.userId)}" ${accessSaving ? "disabled" : ""}>Отключить</button>
+      </div>`;
+  }).join("") : `
+    <div class="empty-state">
+      <b>${multiEnabled ? "Других пользователей пока нет" : "Доступ открыт только владельцу"}</b>
+      ${multiEnabled
+        ? "Попросите коллегу навести камеру телефона на QR-код слева и войти в свой аккаунт OSnova-deck."
+        : "Включите многопользовательский режим выше, чтобы разрешить другим пользователям подключаться к этому компьютеру."}
+    </div>`);
 }
 
 function renderLogs(current: DesktopState): void {
@@ -357,7 +570,7 @@ function renderSettings(current: DesktopState): void {
       </div>`
     : '<button class="btn btn-ghost" type="button" data-action="ask-unpair">Отвязать компьютер</button>');
 
-  setText(byId("about-version"), `AgentDeck Host ${current.appVersion}`);
+  setText(byId("about-version"), `OSnova-deck Host ${current.appVersion}`);
   setText(byId("about-platform"), `${platformLabel(current.platform)} · хост v${current.hostVersion}`);
   setText(byId("about-home"), `Каталог данных: ${current.home}`);
 }
@@ -376,18 +589,190 @@ function applyState(next: DesktopState): void {
   if (!next.paired) {
     localPairing = false;
     confirmUnpair = false;
+    hostAccess = null;
+    connectCode = null;
+    qrZoomOpen = false;
+    loadedHostKey = "";
+    stopAccessPolling();
     renderOnboarding(next);
     return;
   }
+  stopObQrPolling();
+  obQrSession = null;
+  obQrError = "";
   pairError = "";
   localPairing = false;
   byId("onboarding").classList.add("hidden");
   byId("app-shell").classList.remove("hidden");
-  document.title = `AgentDeck Host — ${next.config?.hostName ?? "компьютер"}`;
+  document.title = `OSnova-deck Host — ${next.config?.hostName ?? "компьютер"}`;
   renderShell(next);
   renderDashboard(next);
   renderLogs(next);
   renderSettings(next);
+
+  const hostKey = next.config ? `${next.config.relayUrl}|${next.config.hostId}` : "";
+  if (hostKey && hostKey !== loadedHostKey) {
+    loadedHostKey = hostKey;
+    void loadHostAccess(false);
+    void refreshConnectCode(false);
+  }
+  startAccessPolling();
+}
+
+async function startOnboardingQr(): Promise<void> {
+  if (obQrBusy) return;
+  const relay = byId<HTMLInputElement>("ob-qr-relay").value.trim() || byId<HTMLInputElement>("ob-relay").value.trim();
+  const name = byId<HTMLInputElement>("ob-qr-name").value.trim() || byId<HTMLInputElement>("ob-name").value.trim();
+  obQrError = "";
+  if (!relay) {
+    obQrError = "Укажите адрес Relay-сервера (например, https://relay.example.com:8444)";
+    if (state) renderOnboarding(state);
+    return;
+  }
+  byId<HTMLInputElement>("ob-relay").value = relay;
+  byId<HTMLInputElement>("ob-qr-relay").value = relay;
+  obQrBusy = true;
+  if (state) renderOnboarding(state);
+  try {
+    const res = await api.startQrPairing({ relay, name });
+    if (!res.ok || !res.session) {
+      obQrError = res.error || "Не удалось создать QR-код привязки";
+      obQrSession = null;
+      stopObQrPolling();
+    } else {
+      obQrSession = res.session;
+      obQrError = "";
+      startObQrPolling();
+    }
+  } catch (error) {
+    obQrError = error instanceof Error ? error.message : "Не удалось создать QR-код привязки";
+    obQrSession = null;
+    stopObQrPolling();
+  } finally {
+    obQrBusy = false;
+    if (state && !state.paired) renderOnboarding(state);
+  }
+}
+
+async function pollOnboardingQr(): Promise<void> {
+  if (!obQrSession || obQrPollInFlight || state?.paired) return;
+  obQrPollInFlight = true;
+  try {
+    const res = await api.pollQrPairing();
+    if (!res.ok) {
+      obQrError = res.error || "Ошибка проверки статуса QR";
+      if (state && !state.paired) renderOnboarding(state);
+      return;
+    }
+    if (res.status === "approved") {
+      stopObQrPolling();
+      obQrSession = null;
+      obQrError = "";
+      showToast(res.ownerName ? `Компьютер привязан к аккаунту ${res.ownerName}` : "Компьютер привязан!");
+      applyState(await api.getState());
+    } else if (res.status === "expired") {
+      stopObQrPolling();
+      obQrSession = null;
+      obQrError = "Срок действия QR-кода истёк. Нажмите «Показать QR-код», чтобы создать новый.";
+      if (state && !state.paired) renderOnboarding(state);
+    }
+  } finally {
+    obQrPollInFlight = false;
+  }
+}
+
+async function cancelOnboardingQr(): Promise<void> {
+  stopObQrPolling();
+  obQrSession = null;
+  obQrError = "";
+  await api.cancelQrPairing().catch(() => {});
+  if (state && !state.paired) renderOnboarding(state);
+}
+
+async function loadHostAccess(silent: boolean): Promise<void> {
+  if (accessLoading || !state?.paired) return;
+  accessLoading = true;
+  if (!silent) renderConnectAndAccess();
+  try {
+    const res = await api.getAccess();
+    if (res.ok && res.access) {
+      hostAccess = res.access;
+      accessError = "";
+    } else if (!silent) {
+      accessError = res.error || "Не удалось загрузить настройки доступа";
+    }
+  } catch (error) {
+    if (!silent) accessError = error instanceof Error ? error.message : "Не удалось загрузить настройки доступа";
+  } finally {
+    accessLoading = false;
+    if (state?.paired) renderConnectAndAccess();
+  }
+}
+
+async function refreshConnectCode(silent: boolean): Promise<void> {
+  if (connectLoading || !state?.paired) return;
+  connectLoading = true;
+  if (!silent) renderConnectAndAccess();
+  try {
+    const res = await api.createConnectCode();
+    if (res.ok && res.connect) {
+      connectCode = res.connect;
+      connectError = "";
+    } else if (!silent) {
+      connectError = res.error || "Не удалось создать QR-код подключения";
+    }
+  } catch (error) {
+    if (!silent) connectError = error instanceof Error ? error.message : "Не удалось создать QR-код подключения";
+  } finally {
+    connectLoading = false;
+    if (state?.paired) renderConnectAndAccess();
+  }
+}
+
+async function toggleMultiUser(enabled: boolean): Promise<void> {
+  if (accessSaving || !state?.paired) return;
+  accessSaving = true;
+  accessError = "";
+  renderConnectAndAccess();
+  try {
+    const res = await api.setMultiUser(enabled);
+    if (res.ok && res.access) {
+      hostAccess = res.access;
+      showToast(enabled ? "Многопользовательский режим включён" : "Многопользовательский режим выключен — сторонние сессии закрыты");
+    } else {
+      accessError = res.error || "Не удалось изменить режим доступа";
+      showToast(accessError, true);
+    }
+  } catch (error) {
+    accessError = error instanceof Error ? error.message : "Не удалось изменить режим доступа";
+    showToast(accessError, true);
+  } finally {
+    accessSaving = false;
+    if (state?.paired) renderConnectAndAccess();
+  }
+}
+
+async function kickMember(userId: string): Promise<void> {
+  if (accessSaving || !state?.paired || !userId) return;
+  accessSaving = true;
+  accessError = "";
+  renderConnectAndAccess();
+  try {
+    const res = await api.removeMember(userId);
+    if (res.ok && res.access) {
+      hostAccess = res.access;
+      showToast("Пользователь отключён от компьютера");
+    } else {
+      accessError = res.error || "Не удалось отключить пользователя";
+      showToast(accessError, true);
+    }
+  } catch (error) {
+    accessError = error instanceof Error ? error.message : "Не удалось отключить пользователя";
+    showToast(accessError, true);
+  } finally {
+    accessSaving = false;
+    if (state?.paired) renderConnectAndAccess();
+  }
 }
 
 async function submitPair(): Promise<void> {
@@ -464,6 +849,22 @@ function bindEvents(): void {
     const input = event.target as HTMLInputElement;
     input.value = input.value.toUpperCase();
   });
+  for (const id of ["ob-qr-relay", "ob-qr-name"]) {
+    byId<HTMLInputElement>(id).addEventListener("input", () => {
+      if (obQrError) {
+        obQrError = "";
+        byId("ob-qr-error").classList.add("hidden");
+      }
+      if (id === "ob-qr-relay") byId<HTMLInputElement>("ob-relay").value = byId<HTMLInputElement>("ob-qr-relay").value;
+      if (id === "ob-qr-name") byId<HTMLInputElement>("ob-name").value = byId<HTMLInputElement>("ob-qr-name").value;
+    });
+  }
+  byId<HTMLInputElement>("ob-qr-relay").addEventListener("keydown", event => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void startOnboardingQr();
+    }
+  });
   byId("deeplink-dismiss").addEventListener("click", () => {
     autoPairKey = "";
     void api.clearDeepLink();
@@ -471,6 +872,12 @@ function bindEvents(): void {
 
   document.addEventListener("click", event => {
     const target = event.target as HTMLElement;
+    const modeTab = target.closest<HTMLElement>("[data-ob-mode]");
+    if (modeTab?.dataset.obMode === "qr" || modeTab?.dataset.obMode === "code") {
+      obMode = modeTab.dataset.obMode;
+      if (state && !state.paired) renderOnboarding(state);
+      return;
+    }
     const nav = target.closest<HTMLElement>("[data-nav]");
     if (nav?.dataset.nav) {
       switchView(nav.dataset.nav);
@@ -481,10 +888,27 @@ function bindEvents(): void {
       switchView(jump.dataset.navJump);
       return;
     }
+    if (target === byId("qr-modal")) {
+      qrZoomOpen = false;
+      renderConnectAndAccess();
+      return;
+    }
     const actionEl = target.closest<HTMLElement>("[data-action]");
     if (!actionEl || !state) return;
     const action = actionEl.dataset.action;
     void handleAction(action, actionEl);
+  });
+
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && qrZoomOpen) {
+      qrZoomOpen = false;
+      renderConnectAndAccess();
+    }
+  });
+
+  byId<HTMLInputElement>("toggle-multiuser").addEventListener("change", event => {
+    const input = event.target as HTMLInputElement;
+    void toggleMultiUser(input.checked);
   });
 
   byId<HTMLInputElement>("pref-autostart").addEventListener("change", async event => {
@@ -552,8 +976,54 @@ async function handleAction(action: string | undefined, element: HTMLElement): P
       if (!ok && state) renderSettings(state);
       break;
     }
+    case "ob-qr-start":
+    case "ob-qr-refresh":
+      await startOnboardingQr();
+      break;
+    case "ob-qr-cancel":
+      await cancelOnboardingQr();
+      break;
+    case "ob-qr-copy-url":
+      if (obQrSession) {
+        await api.copyText(obQrSession.connectUrl);
+        showToast("Ссылка привязки скопирована");
+      }
+      break;
+    case "qr-refresh":
+      await refreshConnectCode(false);
+      if (connectCode && !connectError) showToast("QR-код обновлён");
+      break;
+    case "qr-zoom":
+      if (connectCode) {
+        qrZoomOpen = true;
+        renderConnectAndAccess();
+      }
+      break;
+    case "qr-zoom-close":
+      qrZoomOpen = false;
+      renderConnectAndAccess();
+      break;
+    case "qr-copy-url":
+      if (connectCode) {
+        await api.copyText(connectCode.connectUrl);
+        showToast("Ссылка подключения скопирована");
+      }
+      break;
+    case "qr-copy-code":
+      if (connectCode) {
+        await api.copyText(connectCode.code);
+        showToast("Код подключения скопирован");
+      }
+      break;
+    case "access-refresh":
+      await loadHostAccess(false);
+      if (!accessError) showToast("Список пользователей обновлён");
+      break;
+    case "remove-member":
+      await kickMember(element.dataset.userId ?? "");
+      break;
     case "open-github":
-      await api.openExternal("https://github.com/anton911vh-a11y/agentdeck");
+      await api.openExternal("https://github.com/anton911vh-a11y/osnova-deck");
       break;
   }
 }

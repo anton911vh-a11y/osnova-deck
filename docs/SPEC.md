@@ -1,4 +1,4 @@
-# AgentDeck — Android-пульт для DeepSeek Harness и Antigravity
+# OSnova-deck — Android-пульт для DeepSeek Harness и Antigravity
 
 Статус: спецификация v1 (реализуется). Язык продукта: русский UI, английские идентификаторы.
 
@@ -27,7 +27,7 @@
 ~~~
 +---------------------+          HTTPS + WSS           +----------------------+
 |  Android App        | <============================> |  Relay (VPS, белый IP)|
-|  AgentDeck          |   REST /v1, WSS /v1/acp,       |  Node 22+, Caddy TLS  |
+|  OSnova-deck          |   REST /v1, WSS /v1/acp,       |  Node 22+, Caddy TLS  |
 |  Compose + WebView  |   WebView /ui/{hostId}/        |  аккаунты, пары,      |
 +---------------------+                                |  туннель, прокси      |
                                                        +----------+-----------+
@@ -36,7 +36,7 @@
                                                        +----------v-----------+
                                                        |  Host Agent          |
                                                        |  (Mac/Windows/Linux) |
-                                                       |  ~/.agentdeck/       |
+                                                       |  ~/.osnova-deck/       |
                                                        +----------+-----------+
                                                                   | stdio JSON-RPC / HTTP
                                               +-------------------+-------------------+
@@ -63,8 +63,8 @@
 - Deploy: Docker + Caddy (TLS), systemd; также LAN-режим без TLS.
 
 ### 4.2 Host Agent (`apps/host-agent`)
-- CLI: `agentdeck-host pair <code> --relay <url>`, `agentdeck-host run`, `status`, `unpair`, `install-service`.
-- Конфиг `~/.agentdeck/config.json`, логи `~/.agentdeck/logs/`.
+- CLI: `osnova-deck-host pair <code> --relay <url>`, `osnova-deck-host run`, `status`, `unpair`, `install-service`.
+- Конфиг `~/.osnova-deck/config.json`, логи `~/.osnova-deck/logs/`.
 - Обнаружение агентов: DSH (Desktop app CLI или `dsh` в PATH), Antigravity (`~/.gemini/bin/agy` или PATH), CLI-агенты (codex/claude/gemini/opencode) + ручное добавление.
 - Супервизор ACP-процессов, ACP-хаб (см. `packages/acp-bridge`): initialize один раз, мультиплексирование запросов от приложения, broadcast notifications, permission routing, кэш транскриптов.
 - DSH Web UI supervisor: поднимает `dsh --profile web` на свободном порту, парсит tokenized URL, отдаёт relay по команде `ui.bootstrap`.
@@ -87,7 +87,7 @@
 
 ### FR-1 Аккаунт и хосты
 - Регистрация/вход по email+пароль на relay (self-hosted, единственный владелец по умолчанию; допускается несколько пользователей).
-- Добавление хоста: приложение показывает код; на компьютере `agentdeck-host pair <code> --relay <url>`; хост появляется online.
+- Добавление хоста: приложение показывает код; на компьютере `osnova-deck-host pair <code> --relay <url>`; хост появляется online.
 - Список хостов: имя, ОС, версия, online/offline, агенты. Удаление/переименование.
 
 ### FR-2 Агенты
@@ -125,8 +125,8 @@
   - Клиенты одного владельца (телефон/десктоп/PWA) считаются доверенными по отношению друг к другу; чужой аккаунт не может подключиться к хосту или ACP-каналу другого владельца.
   - Permission-запросы ACP доставляются только каналу, владеющему активной сессией/промптом; при его отключении запрос отменяется, а не переходит другим клиентам. Запросы, инициированные самим хостом без активного клиента, допустимо транслировать подключённым клиентам.
   - Режим `project` автоматически разрешает только чтение и правки внутри cwd проекта; удаление, выполнение команд, сеть и опасные команды всегда требуют подтверждения. `full` / `all:true` включаются только явным действием владельца и действуют на все сессии хоста.
-  - `X-AgentDeck-Client-IP` принимается только от доверенных прокси (`TRUST_PROXY=true` + `TRUSTED_PROXIES`, по умолчанию loopback); иначе используется адрес TCP-пира.
-  - Публичные скачивания: `/download/install-*.{sh,ps1}`, `/download/agentdeck-host-*.{zip,tar.gz}`, `/download/version.json`. APK `/download/agentdeck.apk` требует авторизацию, если явно не включён `ALLOW_PUBLIC_APK=true`.
+  - `X-OSnova-deck-Client-IP` принимается только от доверенных прокси (`TRUST_PROXY=true` + `TRUSTED_PROXIES`, по умолчанию loopback); иначе используется адрес TCP-пира.
+  - Публичные скачивания: `/download/install-*.{sh,ps1}`, `/download/osnova-deck-host-*.{zip,tar.gz}`, `/download/version.json`. APK `/download/osnova-deck.apk` требует авторизацию, если явно не включён `ALLOW_PUBLIC_APK=true`.
   - Регистрация по умолчанию `ALLOW_REGISTRATION=first-user`: первый аккаунт становится администратором, последующие самрегистрации закрыты; `VpsDeployer` создаёт владельца до публикации nginx и сразу выставляет `false`.
 - Пароли: scrypt + salt; access token HMAC (TTL 1ч), refresh (TTL 30 дней, rotation, hash в store).
 - Host token: 32 bytes random, hash в store, передаётся только в заголовке WSS.

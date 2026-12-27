@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { AcpHub, type AcpAgentSpec } from "../packages/acp-bridge/src/index.js";
 
-const cwd = "/tmp/agentdeck-e2e";
+const cwd = "/tmp/osnova-deck-e2e";
 const specs: AcpAgentSpec[] = [
   {
     id: "dsh",
@@ -12,7 +12,7 @@ const specs: AcpAgentSpec[] = [
     args: ["--profile", "acp"],
     env: {
       DSH_DESKTOP_NODE_EXECUTABLE: "/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness",
-      DSH_HOME: "/tmp/agentdeck-dsh-home",
+      DSH_HOME: "/tmp/osnova-deck-dsh-home",
     },
     cwd,
   },
@@ -31,7 +31,7 @@ async function probe(spec: AcpAgentSpec): Promise<void> {
     spec,
     requestTimeoutMs: 20_000,
     onUpdate: (sessionId, update) => {
-      if (process.env.AGENTDECK_REAL_PROMPT === "1") print("session/update", { sessionId, update });
+      if (process.env.OSNOVA_DECK_REAL_PROMPT === "1") print("session/update", { sessionId, update });
     },
   });
   const interrupt = () => {
@@ -50,7 +50,7 @@ async function probe(spec: AcpAgentSpec): Promise<void> {
       print("session/list/error", describeError(error));
       print("x/sessions", await hub.listSessions(cwd));
     }
-    if (process.env.AGENTDECK_REAL_PROMPT === "1") {
+    if (process.env.OSNOVA_DECK_REAL_PROMPT === "1") {
       print("session/prompt", await hub.request("session/prompt", {
         sessionId: session.sessionId,
         prompt: [{ type: "text", text: "Reply with exactly: OK" }],

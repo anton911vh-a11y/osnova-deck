@@ -5,9 +5,9 @@ import { dirname, join, win32 } from "node:path";
 import { writePrivate } from "./config.ts";
 import { HostError } from "./util.ts";
 
-const label = "com.agentdeck.host";
-const unit = "agentdeck-host.service";
-const winTaskName = "AgentDeckHost";
+const label = "com.osnovadeck.host";
+const unit = "osnova-deck-host.service";
+const winTaskName = "OSnovaDeckHost";
 
 function xml(value: string): string {
   return value.replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[char]!);
@@ -32,12 +32,12 @@ function execute(command: string, args: string[], tolerateFailure = false): bool
 export function serviceFile(platform = process.platform, home = homedir()): string {
   if (platform === "darwin") return join(home, "Library", "LaunchAgents", label + ".plist");
   if (platform === "linux") return join(home, ".config", "systemd", "user", unit);
-  if (platform === "win32") return win32.join(home, "service", "agentdeck-host.vbs");
+  if (platform === "win32") return win32.join(home, "service", "osnova-deck-host.vbs");
   throw new HostError("bad-request", "Service installation is supported on macOS, Linux, and Windows");
 }
 
 function serviceEnvironment(home: string): Record<string, string> {
-  const environment: Record<string, string> = { AGENTDECK_HOME: home };
+  const environment: Record<string, string> = { OSNOVA_DECK_HOME: home };
   for (const key of ["PATH", "DSH_HOME"]) {
     const value = process.env[key];
     if (value) environment[key] = value;
@@ -88,7 +88,7 @@ export function serviceContents(
     ].join("\r\n");
   }
   return `[Unit]
-Description=AgentDeck host daemon
+Description=OSnova-deck host daemon
 After=network-online.target
 
 [Service]

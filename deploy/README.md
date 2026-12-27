@@ -1,10 +1,10 @@
-# Развёртывание AgentDeck Relay
+# Развёртывание OSnova-deck Relay
 
 ## VPS с HTTPS
 
 1. Создайте DNS-запись `A` для `relay.example.com` с публичным IPv4 VPS. Добавляйте `AAAA` только если VPS доступен по IPv6.
 2. Откройте входящие TCP-порты 80 и 443 в firewall VPS и в панели провайдера. Сохраните доступ к SSH. Порт 8787 остаётся во внутренней сети Docker. На компьютере с агентами входящие порты не нужны.
-3. Установите Docker Engine с плагином Compose. В корне репозитория соберите артефакты для `/download/*` (`bash scripts/build-apk.sh` либо отдельно `npm run build && node scripts/build-windows-bundle.mjs` и APK в `dist/agentdeck-debug.apk`), затем подготовьте настройки и укажите свои домен и email. Docker-образ включает `dist/install-*`, `dist/agentdeck-host-*`, `dist/version.json` и APK.
+3. Установите Docker Engine с плагином Compose. В корне репозитория соберите артефакты для `/download/*` (`bash scripts/build-apk.sh` либо отдельно `npm run build && node scripts/build-windows-bundle.mjs` и APK в `dist/osnova-deck-debug.apk`), затем подготовьте настройки и укажите свои домен и email. Docker-образ включает `dist/install-*`, `dist/osnova-deck-host-*`, `dist/version.json` и APK.
 
    ```bash
    bash scripts/build-apk.sh
@@ -26,8 +26,8 @@
 5. В приложении добавьте хост и скопируйте одноразовый код. На компьютере с агентами выполните команды ниже, подставив свой код и домен. Через несколько секунд проверьте статус хоста в приложении.
 
    ```bash
-   agentdeck-host pair 7K4M-9Q2P --relay https://relay.example.com
-   agentdeck-host run
+   osnova-deck-host pair 7K4M-9Q2P --relay https://relay.example.com
+   osnova-deck-host run
    ```
 
 ## Резервная копия
@@ -46,15 +46,15 @@ tar -tzf relay-backup.tar.gz
 
 ## Запуск через systemd
 
-Соберите bundle командой `npm run build -w @agentdeck/relay`. Скопируйте `packages/relay/dist/relay.mjs` в `/opt/agentdeck/relay.mjs`, а `node_modules/ws` в `/opt/agentdeck/node_modules/ws`. Установите Node 24 в `/usr/bin/node` или укажите его фактический путь в `ExecStart`.
+Соберите bundle командой `npm run build -w @osnova-deck/relay`. Скопируйте `packages/relay/dist/relay.mjs` в `/opt/osnova-deck/relay.mjs`, а `node_modules/ws` в `/opt/osnova-deck/node_modules/ws`. Установите Node 24 в `/usr/bin/node` или укажите его фактический путь в `ExecStart`.
 
-Создайте `/etc/agentdeck/relay.env` с правами `0600`. Укажите `PUBLIC_URL=https://relay.example.com` и `ALLOW_REGISTRATION=first-user` на время создания владельца (затем `false`). При использовании отдельного Caddy/nginx на той же машине направьте `reverse_proxy` на `127.0.0.1:8787`, установите `TRUST_PROXY=true` и (при необходимости) `TRUSTED_PROXIES=127.0.0.1,::1` — заголовок `X-AgentDeck-Client-IP` принимается только от перечисленных прокси. Systemd создаст каталог данных `/var/lib/agentdeck-relay`.
+Создайте `/etc/osnova-deck/relay.env` с правами `0600`. Укажите `PUBLIC_URL=https://relay.example.com` и `ALLOW_REGISTRATION=first-user` на время создания владельца (затем `false`). При использовании отдельного Caddy/nginx на той же машине направьте `reverse_proxy` на `127.0.0.1:8787`, установите `TRUST_PROXY=true` и (при необходимости) `TRUSTED_PROXIES=127.0.0.1,::1` — заголовок `X-OSnova-deck-Client-IP` принимается только от перечисленных прокси. Systemd создаст каталог данных `/var/lib/osnova-deck-relay`.
 
 ```bash
-sudo install -m 0644 deploy/relay.service /etc/systemd/system/agentdeck-relay.service
+sudo install -m 0644 deploy/relay.service /etc/systemd/system/osnova-deck-relay.service
 sudo systemctl daemon-reload
-sudo systemctl enable --now agentdeck-relay
-sudo journalctl -u agentdeck-relay -n 100
+sudo systemctl enable --now osnova-deck-relay
+sudo journalctl -u osnova-deck-relay -n 100
 ```
 
 ## Локальный режим (loopback)
@@ -62,7 +62,7 @@ sudo journalctl -u agentdeck-relay -n 100
 Для локальной разработки/тестирования используйте `127.0.0.1` или `localhost` — только для них (и `.local` имён) клиенты разрешают plain HTTP.
 
 ```bash
-HOST=127.0.0.1 PORT=8787 PUBLIC_URL=http://127.0.0.1:8787 DATA_DIR=./data npm run start -w @agentdeck/relay
+HOST=127.0.0.1 PORT=8787 PUBLIC_URL=http://127.0.0.1:8787 DATA_DIR=./data npm run start -w @osnova-deck/relay
 ```
 
 Для доступа из LAN публикуйте relay через HTTPS (Caddy/nginx с доверенным сертификатом): Android и desktop-клиенты отклоняют `http://` для LAN-IP и внешних доменов.

@@ -1,6 +1,6 @@
 import { join } from "node:path";
-import type { AcpChannel, AcpHub, HubOptions, HubState, Logger } from "@agentdeck/acp-bridge";
-import { randomId, type AgentQuotaInfo, type AgentStatus, type TunnelFrame } from "@agentdeck/protocol";
+import type { AcpChannel, AcpHub, HubOptions, HubState, Logger } from "@osnova-deck/acp-bridge";
+import { randomId, type AgentQuotaInfo, type AgentStatus, type TunnelFrame } from "@osnova-deck/protocol";
 import type { Agent } from "./agentRegistry.ts";
 import { loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "./config.ts";
 import { dshAcpArgs, dshBaseArgs, dshEnvironment } from "./dshAgent.ts";
@@ -35,7 +35,7 @@ export interface AgentNotificationEvent {
 }
 
 const defaultFactory: HubFactory = async options => {
-  const { AcpHub } = await import("@agentdeck/acp-bridge");
+  const { AcpHub } = await import("@osnova-deck/acp-bridge");
   return new AcpHub(options);
 };
 

@@ -3,7 +3,7 @@ import {
   closeSync, copyFileSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { randomId, type AgentInfo, type Room, type TaskInfo, type User } from "../../protocol/src/index.ts";
+import { randomId, type AgentInfo, type HostMember, type Room, type TaskInfo, type User } from "../../protocol/src/index.ts";
 
 export interface StoredUser extends User { passwordHash: string; salt: string }
 export interface Session {
@@ -25,6 +25,16 @@ export interface Host {
   pairedAt: string;
   lastSeen: string | null;
   agents: AgentInfo[];
+  multiUser?: boolean;
+  members?: HostMember[];
+}
+export interface HostConnectCodeRecord {
+  codeHash: string;
+  hostId: string;
+  createdBy: string;
+  createdAt: string;
+  expiresAt: string;
+  revoked: boolean;
 }
 interface Pairing {
   code: string;
@@ -61,6 +71,7 @@ interface Data {
   sessions: Session[];
   hosts: Host[];
   pairingCodes: Pairing[];
+  hostConnectCodes: HostConnectCodeRecord[];
   uiTickets: [];
   tasks: TaskInfo[];
   rooms: Room[];
@@ -82,7 +93,7 @@ export const expires = (ms: number) => new Date(Date.now() + ms).toISOString();
 export const isLive = (date: string) => Date.parse(date) > Date.now();
 
 function freshData(): Data {
-  return { version: 1, users: [], sessions: [], hosts: [], pairingCodes: [], uiTickets: [], tasks: [], rooms: [], leaderRuns: [] };
+  return { version: 1, users: [], sessions: [], hosts: [], pairingCodes: [], hostConnectCodes: [], uiTickets: [], tasks: [], rooms: [], leaderRuns: [] };
 }
 
 function containsRooms(parsed: Partial<Data> | null): boolean {
@@ -102,6 +113,7 @@ function parseData(raw: string): Data {
     sessions: parsed.sessions,
     hosts: parsed.hosts,
     pairingCodes: parsed.pairingCodes,
+    hostConnectCodes: Array.isArray((parsed as Partial<Data>).hostConnectCodes) ? (parsed as Partial<Data>).hostConnectCodes! : [],
     uiTickets: [],
     tasks: parsed.tasks,
     rooms: containsRooms(parsed) ? parsed.rooms! : [],
@@ -120,7 +132,7 @@ export class Store {
 
   constructor(dir: string, secret?: string, options: StoreOptions = {}) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    this.file = join(dir, "agentdeck.json");
+    this.file = join(dir, "osnova-deck.json");
     this.backupFile = this.file + ".bak";
     this.persistDelayMs = options.persistDelayMs ?? 1000;
     const secretFile = join(dir, "secret");

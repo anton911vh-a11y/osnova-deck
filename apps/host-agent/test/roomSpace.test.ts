@@ -6,7 +6,7 @@ import { RoomSpace } from "../src/roomSpace.ts";
 
 let home: string;
 beforeEach(async () => {
-  home = await mkdtemp(join(tmpdir(), "agentdeck-room-test-"));
+  home = await mkdtemp(join(tmpdir(), "osnova-deck-room-test-"));
 });
 afterEach(async () => {
   await rm(home, { recursive: true, force: true });
@@ -45,7 +45,8 @@ it("stores leader subtask assignee/model, counts attempts and syncs queue status
     parentId: parent.taskId, maxAttempts: 2, createdBy: "leader",
   });
   expect(created).toMatchObject({ assignee: "agent:h1:zcode", model: "GLM-5.4", maxAttempts: 2 });
-  expect(created.taskId).not.toBe(parent.taskId);
+  expect(parent.taskId).toBe("rtask-000001");
+  expect(created.taskId).toBe("rtask-000002");
   expect(created.taskId).toMatch(/^rtask-\d{6}$/);
 
   // Claim increments attempts; the same holder may re-claim to retry, other agents cannot steal the lock.

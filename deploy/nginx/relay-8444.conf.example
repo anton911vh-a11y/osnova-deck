@@ -1,4 +1,4 @@
-# AgentDeck relay: HTTPS reverse proxy to the local relay (127.0.0.1:8787).
+# OSnova-deck relay: HTTPS reverse proxy to the local relay (127.0.0.1:8787).
 # Replace relay.example.com and port 8444 with your domain and chosen HTTPS port.
 server {
     listen 8444 ssl;
@@ -17,11 +17,11 @@ server {
         # Preserve host:port for trusted-host verification in Web UI backends.
         proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-AgentDeck-Client-IP $remote_addr;
+        proxy_set_header X-OSnova-deck-Client-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $agentdeck_connection_upgrade;
+        proxy_set_header Connection $osnova_deck_connection_upgrade;
         proxy_buffering off;
         proxy_request_buffering off;
         proxy_read_timeout 24h;

@@ -15,38 +15,38 @@ permissions:
 
 jobs:
   build-host:
-    name: agentdeck-host (${{ matrix.id }})
+    name: osnova-deck-host (${{ matrix.id }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - id: macos-arm64
             os: macos-latest
-            bin: agentdeck-host
-            out: agentdeck-host-rs-mac-arm64
+            bin: osnova-deck-host
+            out: osnova-deck-host-rs-mac-arm64
           - id: linux-x64
             os: ubuntu-latest
-            bin: agentdeck-host
-            out: agentdeck-host-rs-linux-x64
+            bin: osnova-deck-host
+            out: osnova-deck-host-rs-linux-x64
           - id: windows-x64
             os: windows-latest
-            bin: agentdeck-host.exe
-            out: agentdeck-host-rs-win-x64.exe
+            bin: osnova-deck-host.exe
+            out: osnova-deck-host-rs-win-x64.exe
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: rust/agentdeck-host
+          workspaces: rust/osnova-deck-host
       - name: Build release
-        working-directory: rust/agentdeck-host
+        working-directory: rust/osnova-deck-host
         run: cargo build --release
       - name: Stage artifact
         shell: bash
         run: |
           mkdir -p artifacts
-          cp "rust/agentdeck-host/target/release/${{ matrix.bin }}" "artifacts/${{ matrix.out }}"
+          cp "rust/osnova-deck-host/target/release/${{ matrix.bin }}" "artifacts/${{ matrix.out }}"
       - uses: actions/upload-artifact@v4
         with:
           name: rust-host-${{ matrix.id }}
@@ -54,34 +54,34 @@ jobs:
           if-no-files-found: error
 
   build-relay:
-    name: agentdeck-relay (${{ matrix.id }})
+    name: osnova-deck-relay (${{ matrix.id }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - id: linux-x64
             os: ubuntu-latest
-            bin: agentdeck-relay
-            out: agentdeck-relay-rs-linux-x64
+            bin: osnova-deck-relay
+            out: osnova-deck-relay-rs-linux-x64
           - id: macos-arm64
             os: macos-latest
-            bin: agentdeck-relay
-            out: agentdeck-relay-rs-mac-arm64
+            bin: osnova-deck-relay
+            out: osnova-deck-relay-rs-mac-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: rust/agentdeck-relay
+          workspaces: rust/osnova-deck-relay
       - name: Build release
-        working-directory: rust/agentdeck-relay
+        working-directory: rust/osnova-deck-relay
         run: cargo build --release
       - name: Stage artifact
         shell: bash
         run: |
           mkdir -p artifacts
-          cp "rust/agentdeck-relay/target/release/${{ matrix.bin }}" "artifacts/${{ matrix.out }}"
+          cp "rust/osnova-deck-relay/target/release/${{ matrix.bin }}" "artifacts/${{ matrix.out }}"
       - uses: actions/upload-artifact@v4
         with:
           name: rust-relay-${{ matrix.id }}

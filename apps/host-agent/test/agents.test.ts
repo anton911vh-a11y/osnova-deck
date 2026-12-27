@@ -1,8 +1,8 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AcpChannel, HubOptions } from "@agentdeck/acp-bridge";
-import type { TunnelFrame } from "@agentdeck/protocol";
+import type { AcpChannel, HubOptions } from "@osnova-deck/acp-bridge";
+import type { TunnelFrame } from "@osnova-deck/protocol";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AcpManager, type HubFactory } from "../src/acpManager.ts";
 import type { Agent } from "../src/agentRegistry.ts";
@@ -10,7 +10,7 @@ import { DshWebSupervisor } from "../src/dshAgent.ts";
 import { ExecManager } from "../src/execAgent.ts";
 
 let home: string;
-beforeEach(() => { home = mkdtempSync(join(tmpdir(), "agentdeck-agents-")); });
+beforeEach(() => { home = mkdtempSync(join(tmpdir(), "osnova-deck-agents-")); });
 afterEach(() => { rmSync(home, { force: true, recursive: true }); });
 
 function agent(args: string[], kind: "acp" | "exec" = "exec"): Agent {

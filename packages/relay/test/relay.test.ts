@@ -21,7 +21,7 @@ afterEach(async () => {
 });
 
 async function setup(options: Partial<RelayOptions> = {}) {
-  const dir = await mkdtemp(join(tmpdir(), "agentdeck-relay-test-"));
+  const dir = await mkdtemp(join(tmpdir(), "osnova-deck-relay-test-"));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
   const relay = await createRelayServer({ port: 0, dataDir: dir, ...options });
   cleanup.push(relay.close);
@@ -92,7 +92,7 @@ function rejectedUpgrade(env: Setup, path: string, headers: Record<string, strin
 }
 
 function tunnelHeaders(host: PairingClaimResponse) {
-  return { ...authorization(host.hostToken), "X-AgentDeck-Host-Id": host.hostId, "X-AgentDeck-Version": "1" };
+  return { ...authorization(host.hostToken), "X-OSnova-deck-Host-Id": host.hostId, "X-OSnova-deck-Version": "1" };
 }
 
 async function fakeHost(env: Setup, host: PairingClaimResponse,
@@ -129,7 +129,7 @@ function fakeUi(env: Setup, host: PairingClaimResponse) {
     if (frame.type === "http.open" && !frame.hasBody) {
       const enter = frame.path.startsWith("/?token=");
       send({ type: "http.response", streamId: frame.streamId, status: enter ? 303 : 200, hasBody: !enter,
-        headers: enter ? { "Set-Cookie": ["dsh-auth-1=upstream; Path=/; HttpOnly", "ad_sess=spoof; Path=/"],
+        headers: enter ? { "Set-Cookie": ["dsh-auth-1=upstream; Path=/; HttpOnly", "od_sess=spoof; Path=/"],
           location: "/?secret=ignored" } : { "content-type": "text/plain", "set-cookie": ["other=value; Path=/other; Domain=localhost"] } });
       if (!enter) send({ type: "http.data", streamId: frame.streamId, data: Buffer.from("proxied page").toString("base64") });
       send({ type: "http.end", streamId: frame.streamId });
@@ -181,7 +181,7 @@ describe("relay API and tunnel", () => {
     expect((await env.api("/v1/me", "GET", undefined, next.accessToken)).status).toBe(401);
     expect((await env.api("/v1/auth/refresh", "POST", { refreshToken: next.refreshToken })).status).toBe(401);
 
-    const disk = await readFile(join(env.dir, "agentdeck.json"), "utf8");
+    const disk = await readFile(join(env.dir, "osnova-deck.json"), "utf8");
     expect(disk).not.toContain(loginData.password);
     expect(disk).not.toContain(owner.refreshToken);
     await env.relay.close();
@@ -211,7 +211,7 @@ describe("relay API and tunnel", () => {
     vi.spyOn(Date, "now").mockReturnValue(Date.parse(expiring.expiresAt));
     expect((await env.claim(expiring.code)).status).toBe(404);
     vi.restoreAllMocks();
-    const disk = await readFile(join(env.dir, "agentdeck.json"), "utf8");
+    const disk = await readFile(join(env.dir, "osnova-deck.json"), "utf8");
     expect(disk).not.toContain(host.hostToken);
     expect(disk).not.toContain(expiring.code);
   });
@@ -221,7 +221,7 @@ describe("relay API and tunnel", () => {
     const owner = await env.register();
     const host = await env.pair(owner.accessToken);
     expect((await rejectedUpgrade(env, "/v1/tunnel", { ...tunnelHeaders(host), ...authorization("bad") })).status).toBe(401);
-    const unsupported = await rejectedUpgrade(env, "/v1/tunnel", { ...tunnelHeaders(host), "X-AgentDeck-Version": "2" });
+    const unsupported = await rejectedUpgrade(env, "/v1/tunnel", { ...tunnelHeaders(host), "X-OSnova-deck-Version": "2" });
     expect(unsupported).toMatchObject({ status: 400, text: expect.stringContaining("unsupported-version") });
     const fake = await fakeHost(env, host);
     const hosts = await body<{ hosts: HostSummary[] }>(await env.api("/v1/hosts", "GET", undefined, owner.accessToken));
@@ -307,16 +307,16 @@ describe("relay API and tunnel", () => {
     expect((await env.api(mount)).status).toBe(401);
     const cookies = owner.cookie + "; dsh-auth-1=upstream";
     const page = await env.api(mount + "a%2Fb?some=%2F", "GET", undefined, undefined, {
-      Cookie: cookies, "x-agentdeck-port": "65535",
+      Cookie: cookies, "x-osnova-deck-port": "65535",
     });
     expect(await page.text()).toBe("proxied page");
     expect(page.headers.getSetCookie()).toEqual([`other=value; Path=${mount}; Secure`]);
     expect(fake.seen).toContainEqual(expect.objectContaining({
-      type: "http.open", path: "/?token=launch-secret", headers: { host: "relay.example.test:8443", "x-agentdeck-port": "12345" },
+      type: "http.open", path: "/?token=launch-secret", headers: { host: "relay.example.test:8443", "x-osnova-deck-port": "12345" },
     }));
     expect(fake.seen).toContainEqual(expect.objectContaining({
       type: "http.open", path: "/a%2Fb?some=%2F", headers: expect.objectContaining({
-        host: "relay.example.test:8443", cookie: "dsh-auth-1=upstream", "x-agentdeck-port": "12345",
+        host: "relay.example.test:8443", cookie: "dsh-auth-1=upstream", "x-osnova-deck-port": "12345",
       }),
     }));
     expect((await env.api(mount, "POST", { message: "blocked" }, undefined, { Cookie: cookies })).status).toBe(403);
@@ -337,7 +337,7 @@ describe("relay API and tunnel", () => {
       req.end();
     });
     expect(oversized).toBe(413);
-    expect(await readFile(join(env.dir, "agentdeck.json"), "utf8")).not.toContain("launch-secret");
+    expect(await readFile(join(env.dir, "osnova-deck.json"), "utf8")).not.toContain("launch-secret");
   });
 
   it("proxies WebSocket text and binary data and rejects a cross-origin handshake", async () => {
@@ -350,9 +350,9 @@ describe("relay API and tunnel", () => {
     const path = `/ui/${host.hostId}/socket?q=1`;
     expect((await rejectedUpgrade(env, path, { Cookie: owner.cookie })).status).toBe(403);
     expect((await rejectedUpgrade(env, path, { Cookie: owner.cookie, Origin: "https://different.example" })).status).toBe(403);
-    const ws = connect(env, path, { Cookie: owner.cookie, Origin: env.relay.url }, ["agentdeck-test"]);
+    const ws = connect(env, path, { Cookie: owner.cookie, Origin: env.relay.url }, ["osnova-deck-test"]);
     await once(ws, "open");
-    expect(ws.protocol).toBe("agentdeck-test");
+    expect(ws.protocol).toBe("osnova-deck-test");
     const text = once(ws, "message");
     ws.send("hello");
     const [textData, textBinary] = await text;
@@ -362,7 +362,7 @@ describe("relay API and tunnel", () => {
     expect(await binary).toEqual([Buffer.from([0, 255, 7]), true]);
     expect(fake.seen).toContainEqual(expect.objectContaining({
       type: "ws.open", path: "/socket?q=1", headers: expect.objectContaining({
-        host: new URL(env.relay.url).host, upgrade: "websocket", "sec-websocket-protocol": "agentdeck-test",
+        host: new URL(env.relay.url).host, upgrade: "websocket", "sec-websocket-protocol": "osnova-deck-test",
       }),
     }));
     const closed = once(ws, "close");
@@ -452,14 +452,14 @@ describe("relay API and tunnel", () => {
   it("proxies host management tools, triggers notifications, serves PWA and downloads APK", async () => {
     const fetchMock = vi.fn(async () => new Response("ok", { status: 200 }));
     const notifier = new Notifier({ telegramBotToken: "bot123", telegramChatId: "chat99", fetchImpl: fetchMock as unknown as typeof fetch });
-    const apkDir = await mkdtemp(join(tmpdir(), "agentdeck-apk-test-"));
+    const apkDir = await mkdtemp(join(tmpdir(), "osnova-deck-apk-test-"));
     cleanup.push(() => rm(apkDir, { recursive: true, force: true }));
     const apkFile = join(apkDir, "app.apk");
     await writeFile(apkFile, "PK-APK-TEST");
-    await writeFile(join(apkDir, "install-windows.ps1"), "Write-Host 'AgentDeck'\n");
-    await writeFile(join(apkDir, "agentdeck-host-windows.zip"), "PK-WIN-ZIP");
-    await writeFile(join(apkDir, "install-linux.sh"), "#!/usr/bin/env bash\n# AgentDeck Linux\n");
-    await writeFile(join(apkDir, "agentdeck-host-linux.tar.gz"), "GZ-LINUX-TGZ");
+    await writeFile(join(apkDir, "install-windows.ps1"), "Write-Host 'OSnova-deck'\n");
+    await writeFile(join(apkDir, "osnova-deck-host-windows.zip"), "PK-WIN-ZIP");
+    await writeFile(join(apkDir, "install-linux.sh"), "#!/usr/bin/env bash\n# OSnova-deck Linux\n");
+    await writeFile(join(apkDir, "osnova-deck-host-linux.tar.gz"), "GZ-LINUX-TGZ");
 
     const env = await setup({ notifier, apkPath: apkFile, downloadDir: apkDir });
     const owner = await env.register();
@@ -500,7 +500,7 @@ describe("relay API and tunnel", () => {
     const pwa = await env.api("/");
     expect(pwa.status).toBe(200);
     const pwaHtml = await pwa.text();
-    expect(pwaHtml).toContain("AgentDeck");
+    expect(pwaHtml).toContain("OSnova-deck");
     expect(pwa.headers.get("content-security-policy")).not.toContain("script-src 'self' 'unsafe-inline'");
     expect(pwaHtml).not.toMatch(/\son(?:click|change)=/i);
     const appJs = await env.api("/app.js");
@@ -519,12 +519,12 @@ describe("relay API and tunnel", () => {
     pwaWs.send('{"jsonrpc":"2.0","id":1,"method":"x/ping"}');
     expect((await echo)[0].toString()).toContain("x/ping");
 
-    expect((await env.api("/download/agentdeck.apk")).status).toBe(401);
-    const apkHead = await env.api("/download/agentdeck.apk", "HEAD", undefined, owner.accessToken);
+    expect((await env.api("/download/osnova-deck.apk")).status).toBe(401);
+    const apkHead = await env.api("/download/osnova-deck.apk", "HEAD", undefined, owner.accessToken);
     expect(apkHead.status).toBe(200);
     expect(apkHead.headers.get("content-length")).toBe(String("PK-APK-TEST".length));
     expect(await apkHead.text()).toBe("");
-    const apkRes = await env.api("/download/agentdeck.apk", "GET", undefined, owner.accessToken);
+    const apkRes = await env.api("/download/osnova-deck.apk", "GET", undefined, owner.accessToken);
     expect(apkRes.status).toBe(200);
     expect(await apkRes.text()).toBe("PK-APK-TEST");
 
@@ -534,27 +534,27 @@ describe("relay API and tunnel", () => {
     // Installers, host bundles and version metadata are public downloads; only the APK stays gated.
     const verRes = await env.api("/download/version.json");
     expect(verRes.status).toBe(200);
-    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.42", versionCode: 42, githubRepo: "anton911vh-a11y/agentdeck", apkSize: 11 });
+    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.42", versionCode: 42, githubRepo: "anton911vh-a11y/osnova-deck", apkSize: 11 });
 
     const psRes = await env.api("/download/install-windows.ps1");
     expect(psRes.status).toBe(200);
-    expect(await psRes.text()).toContain("AgentDeck");
+    expect(await psRes.text()).toContain("OSnova-deck");
 
-    const zipRes = await env.api("/download/agentdeck-host-windows.zip");
+    const zipRes = await env.api("/download/osnova-deck-host-windows.zip");
     expect(zipRes.status).toBe(200);
     expect(await zipRes.text()).toBe("PK-WIN-ZIP");
 
     const shRes = await env.api("/download/install-linux.sh");
     expect(shRes.status).toBe(200);
-    expect(await shRes.text()).toContain("AgentDeck Linux");
+    expect(await shRes.text()).toContain("OSnova-deck Linux");
 
-    const tgzRes = await env.api("/download/agentdeck-host-linux.tar.gz");
+    const tgzRes = await env.api("/download/osnova-deck-host-linux.tar.gz");
     expect(tgzRes.status).toBe(200);
     expect(await tgzRes.text()).toBe("GZ-LINUX-TGZ");
   });
 
   it("promotes first user to single admin and supports admin user management even when public registration is disabled", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "agentdeck-admin-"));
+    const dir = await mkdtemp(join(tmpdir(), "osnova-deck-admin-"));
     cleanup.push(() => rm(dir, { recursive: true, force: true }));
     // Start with open registration so the first user registers as admin.
     const env1 = await setup({ dataDir: dir, allowRegistration: true });
@@ -617,11 +617,11 @@ describe("relay API and tunnel", () => {
       expect((await env.api("/v1/auth/register", "POST", { email: "second@example.com", password: "Password123!" })).status).toBe(403);
 
       for (let i = 0; i < 10; i++) {
-        expect((await env.api("/v1/auth/login", "POST", {}, undefined, { "X-AgentDeck-Client-IP": "198.51.100.10" })).status).toBe(400);
+        expect((await env.api("/v1/auth/login", "POST", {}, undefined, { "X-OSnova-deck-Client-IP": "198.51.100.10" })).status).toBe(400);
       }
-      expect((await env.api("/v1/auth/login", "POST", {}, undefined, { "X-AgentDeck-Client-IP": "198.51.100.10" })).status).toBe(429);
+      expect((await env.api("/v1/auth/login", "POST", {}, undefined, { "X-OSnova-deck-Client-IP": "198.51.100.10" })).status).toBe(429);
       // Distinct forwarded client IP keeps its own rate-limit bucket
-      expect((await env.api("/v1/auth/login", "POST", {}, undefined, { "X-AgentDeck-Client-IP": "198.51.100.11" })).status).toBe(400);
+      expect((await env.api("/v1/auth/login", "POST", {}, undefined, { "X-OSnova-deck-Client-IP": "198.51.100.11" })).status).toBe(400);
     } finally {
       vi.unstubAllEnvs();
     }
@@ -634,11 +634,11 @@ describe("relay API and tunnel", () => {
       await env.register({ email: "first@example.com", password: "Password123!" });
       // The register call already consumed one slot in the shared loopback auth bucket.
       for (let i = 0; i < 9; i++) {
-        expect((await env.api("/v1/auth/login", "POST", {}, undefined, { "X-AgentDeck-Client-IP": "198.51.100.10" })).status).toBe(400);
+        expect((await env.api("/v1/auth/login", "POST", {}, undefined, { "X-OSnova-deck-Client-IP": "198.51.100.10" })).status).toBe(400);
       }
-      expect((await env.api("/v1/auth/login", "POST", {}, undefined, { "X-AgentDeck-Client-IP": "198.51.100.10" })).status).toBe(429);
+      expect((await env.api("/v1/auth/login", "POST", {}, undefined, { "X-OSnova-deck-Client-IP": "198.51.100.10" })).status).toBe(429);
       // Spoofed forwarded IP cannot bypass the shared loopback bucket because the peer is not trusted.
-      expect((await env.api("/v1/auth/login", "POST", {}, undefined, { "X-AgentDeck-Client-IP": "198.51.100.11" })).status).toBe(429);
+      expect((await env.api("/v1/auth/login", "POST", {}, undefined, { "X-OSnova-deck-Client-IP": "198.51.100.11" })).status).toBe(429);
     } finally {
       vi.unstubAllEnvs();
     }
@@ -828,7 +828,7 @@ describe("relay API and tunnel", () => {
     expect(adminRoomAfter.room.members.some(member => member.userId === friend.user.id)).toBe(false);
     expect(adminRoomAfter.room.invitations.some(invitation => invitation.userId === friend.user.id)).toBe(false);
 
-    const disk = JSON.parse(await readFile(join(env.dir, "agentdeck.json"), "utf8")) as { rooms: Array<{ id: string }> };
+    const disk = JSON.parse(await readFile(join(env.dir, "osnova-deck.json"), "utf8")) as { rooms: Array<{ id: string }> };
     expect(disk.rooms.some(room => room.id === friendRoom.id)).toBe(false);
     expect(disk.rooms.some(room => room.id === adminRoom.id)).toBe(true);
   });
@@ -1213,7 +1213,7 @@ describe("relay API and tunnel", () => {
   });
 
   it("completes a persisted leader subtask after relay restart", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "agentdeck-relay-restart-"));
+    const dir = await mkdtemp(join(tmpdir(), "osnova-deck-relay-restart-"));
     cleanup.push(() => rm(dir, { recursive: true, force: true }));
     let first = await createRelayServer({ port: 0, dataDir: dir, leaderRetryBaseDelayMs: 20 });
     const second: import("../src/server.ts").RelayServer[] = [];
@@ -1314,9 +1314,10 @@ describe("relay API and tunnel", () => {
       // Intentionally return BARE ARRAYS for list commands just like real RoomSpace does!
       if (frame.cmd === "rooms.agents.list") return send({ type: "cmd.result", id: frame.id, ok: true, payload: [{ id: "dsh" }] });
       if (frame.cmd === "rooms.tasks.list") return send({ type: "cmd.result", id: frame.id, ok: true, payload: [...tasks.values()] });
+      if (frame.cmd === "rooms.tasks.get") return send({ type: "cmd.result", id: frame.id, ok: true, payload: tasks.get(String(p.taskId)) ?? null });
       if (frame.cmd === "rooms.tasks.create") {
         const id = "rtask-" + String(seq++).padStart(6, "0");
-        tasks.set(id, { id, title: p.title, prompt: p.prompt, status: "open" });
+        tasks.set(id, { id, title: p.title, prompt: p.prompt, status: "open", createdBy: p.createdBy });
         return send({ type: "cmd.result", id: frame.id, ok: true, payload: { taskId: id, title: p.title } });
       }
       if (frame.cmd === "rooms.tasks.claim") {
@@ -1447,6 +1448,239 @@ describe("relay API and tunnel", () => {
 
     await vi.waitFor(() => expect(received.some(ev => ev.type === "message.created")).toBe(true));
     ws.close();
+  });
+
+  it("blocks team host consent bypasses via experts/subordinates/leader and guards member task/knowledge actions", async () => {
+    const env = await setup();
+    const owner = await env.register({ email: "owner@example.com", password: "password123", displayName: "Owner" });
+    const member = await env.register({ email: "member@example.com", password: "password123", displayName: "Member" });
+    const outsider = await env.register({ email: "outsider@example.com", password: "password123", displayName: "Outsider" });
+    const ownerHost = await env.pair(owner.accessToken);
+    const memberHost = await env.pair(member.accessToken);
+    const outsiderHost = await env.pair(outsider.accessToken);
+    const dshAgent: AgentInfo = { id: "dsh", name: "DSH", kind: "acp", status: "running", builtin: true, capabilities: { acp: true, webUi: true, exec: true } };
+    const tasks = new Map<string, Record<string, unknown>>();
+    const docs = new Map<string, Record<string, unknown>>();
+    await fakeHost(env, ownerHost, (frame, send) => {
+      if (frame.type !== "cmd") return;
+      const p = (frame.payload ?? {}) as Record<string, unknown>;
+      if (frame.cmd === "rooms.tasks.create") {
+        const id = `rtask-${String(tasks.size + 1).padStart(6, "0")}`;
+        tasks.set(id, { id, ...p, status: "open" });
+        return send({ type: "cmd.result", id: frame.id, ok: true, payload: { taskId: id, title: p.title } });
+      }
+      if (frame.cmd === "rooms.tasks.get") return send({ type: "cmd.result", id: frame.id, ok: true, payload: tasks.get(String(p.taskId)) ?? null });
+      if (frame.cmd === "rooms.tasks.cancel") return send({ type: "cmd.result", id: frame.id, ok: true, payload: { ok: true } });
+      if (frame.cmd === "rooms.tasks.finish") return send({ type: "cmd.result", id: frame.id, ok: true, payload: { ok: true } });
+      if (frame.cmd === "rooms.tasks.claim") return send({ type: "cmd.result", id: frame.id, ok: true, payload: { ok: true, agentId: p.agentId } });
+      if (frame.cmd === "rooms.knowledge.list") return send({ type: "cmd.result", id: frame.id, ok: true, payload: [...docs.values()] });
+      if (frame.cmd === "rooms.knowledge.publish") {
+        docs.set(String(p.filename), { filename: p.filename, source: p.source });
+        return send({ type: "cmd.result", id: frame.id, ok: true, payload: { file: p.filename, source: p.source } });
+      }
+      send({ type: "cmd.result", id: frame.id, ok: true, payload: {} });
+    }, [dshAgent]);
+    await fakeHost(env, memberHost, () => {}, [dshAgent]);
+    await fakeHost(env, outsiderHost, () => {}, [dshAgent]);
+
+    const room = (await body<{ room: { id: string } }>(
+      await env.api("/v1/rooms", "POST", { name: "Secure room", projectPath: "/work", hostId: ownerHost.hostId }, owner.accessToken),
+    )).room;
+    expect((await env.api(`/v1/rooms/${room.id}/members`, "POST", { userId: member.user.id }, owner.accessToken)).status).toBe(200);
+    expect((await env.api(`/v1/rooms/${room.id}/join`, "POST", {}, member.accessToken)).status).toBe(200);
+
+    // Unconsented member host and outsider host must be rejected in leader, experts, and subordinates.
+    expect((await env.api(`/v1/rooms/${room.id}/team`, "POST", { mode: "manual", leader: `agent:${outsiderHost.hostId}:dsh` }, owner.accessToken)).status).toBe(403);
+    expect((await env.api(`/v1/rooms/${room.id}/team`, "POST", { mode: "manual", experts: { build: `agent:${memberHost.hostId}:dsh` } }, owner.accessToken)).status).toBe(403);
+    expect((await env.api(`/v1/rooms/${room.id}/team`, "POST", { mode: "manual", subordinates: [`agent:${outsiderHost.hostId}:dsh`] }, owner.accessToken)).status).toBe(403);
+
+    // Member cannot overwrite task artifacts or another author's knowledge file.
+    expect((await env.api(`/v1/rooms/${room.id}/knowledge`, "POST", { filename: "rtask-000001-summary.md", content: "spoof" }, member.accessToken)).status).toBe(403);
+    expect((await env.api(`/v1/rooms/${room.id}/knowledge`, "POST", { filename: "plan.md", content: "owner doc" }, owner.accessToken)).status).toBe(201);
+    expect((await env.api(`/v1/rooms/${room.id}/knowledge`, "POST", { filename: "plan.md", content: "overwrite" }, member.accessToken)).status).toBe(403);
+
+    // Member cannot cancel or finish owner's task.
+    const ownerTask = await body<{ taskId: string }>(
+      await env.api(`/v1/rooms/${room.id}/tasks`, "POST", { title: "Owner task", dispatch: false }, owner.accessToken),
+    );
+    expect((await env.api(`/v1/rooms/${room.id}/tasks/${ownerTask.taskId}/cancel`, "POST", {}, member.accessToken)).status).toBe(403);
+    expect((await env.api(`/v1/rooms/${room.id}/tasks/${ownerTask.taskId}/finish`, "POST", { outcome: "done" }, member.accessToken)).status).toBe(403);
+  });
+
+  it("supports multi-user host access, QR connect codes, role boundaries, and immediate WS revocation", async () => {
+    const env = await setup();
+    const owner = await env.register({ email: "owner@example.com", password: "correct horse battery staple", displayName: "Owner" });
+    const userB = await env.register({ email: "userb@example.com", password: "correct horse battery staple", displayName: "User B" });
+    const userC = await env.register({ email: "userc@example.com", password: "correct horse battery staple", displayName: "User C" });
+    const hostCreds = await env.pair(owner.accessToken);
+    const dshAgent: AgentInfo = { id: "dsh", name: "DSH", kind: "acp", status: "running", builtin: true, capabilities: { acp: true, webUi: false, chat: true, exec: true } };
+    let nextTaskId = 1;
+    await fakeHost(env, hostCreds, (frame, send) => {
+      if (frame.type === "acp.open") {
+        send({ type: "acp.ready", channelId: frame.channelId });
+        return;
+      }
+      if (frame.type === "acp.frame") {
+        send({ type: "acp.frame", channelId: frame.channelId, data: frame.data });
+        return;
+      }
+      if (frame.type !== "cmd") return;
+      if (frame.cmd === "workspaces.list") return send({ type: "cmd.result", id: frame.id, ok: true, payload: { allowedWorkspaces: ["/work"] } });
+      if (frame.cmd === "workspaces.update") return send({ type: "cmd.result", id: frame.id, ok: true, payload: { allowedWorkspaces: ["/work"] } });
+      if (frame.cmd === "host.logs") return send({ type: "cmd.result", id: frame.id, ok: true, payload: { lines: ["ok"], path: "/tmp/host.log" } });
+      if (frame.cmd === "agents.list") return send({ type: "cmd.result", id: frame.id, ok: true, payload: { agents: [dshAgent] } });
+      if (frame.cmd === "task.create") return send({ type: "cmd.result", id: frame.id, ok: true, payload: { taskId: `htask-${nextTaskId++}` } });
+      send({ type: "cmd.result", id: frame.id, ok: true, payload: {} });
+    }, [dshAgent]);
+
+    const hostHeaders = {
+      Authorization: `Bearer ${hostCreds.hostToken}`,
+      "x-osnova-deck-host-id": hostCreds.hostId,
+      "Content-Type": "application/json",
+    };
+
+    // Host self-auth rejects invalid token.
+    const badHostAuth = await fetch(env.relay.url + "/v1/host/access", {
+      headers: { Authorization: "Bearer wrong", "x-osnova-deck-host-id": hostCreds.hostId },
+    });
+    expect(badHostAuth.status).toBe(401);
+
+    // Host generates QR connect code while multiUser is false by default.
+    const qrRes1 = await fetch(env.relay.url + "/v1/host/connect-code", { method: "POST", headers: hostHeaders, body: "{}" });
+    expect(qrRes1.status).toBe(201);
+    const qr1 = await body<{ code: string; connectUrl: string; deepLink: string; multiUser: boolean }>(qrRes1);
+    expect(qr1.multiUser).toBe(false);
+    expect(qr1.connectUrl).toContain(`/connect?code=${encodeURIComponent(qr1.code)}`);
+    expect(qr1.deepLink).toContain("osnova-deck://connect?");
+
+    // GET /connect serves the web client page so phone cameras work out of the box.
+    const connectPage = await fetch(qr1.connectUrl);
+    expect(connectPage.status).toBe(200);
+    expect(await connectPage.text()).toContain("OSnova-deck");
+
+    // Owner can always connect via QR even when multiUser is off, while userB is denied with 403.
+    expect((await env.api("/v1/hosts/connect", "POST", { code: qr1.code }, owner.accessToken)).status).toBe(200);
+    const deniedBeforeEnable = await env.api("/v1/hosts/connect", "POST", { code: qr1.code }, userB.accessToken);
+    expect(deniedBeforeEnable.status).toBe(403);
+
+    // Enable multi-user mode from the PC Host app.
+    const enableRes = await fetch(env.relay.url + "/v1/host/access", {
+      method: "PATCH", headers: hostHeaders, body: JSON.stringify({ multiUser: true }),
+    });
+    expect(enableRes.status).toBe(200);
+    expect((await body<{ access: { multiUser: boolean } }>(enableRes)).access.multiUser).toBe(true);
+
+    // Both userB and userC connect to the same host using the QR code.
+    const joinB = await env.api("/v1/hosts/connect", "POST", { code: qr1.code }, userB.accessToken);
+    expect(joinB.status).toBe(200);
+    expect((await body<{ role: string }>(joinB)).role).toBe("collaborator");
+    const joinC = await env.api("/v1/hosts/connect", "POST", { code: qr1.code }, userC.accessToken);
+    expect(joinC.status).toBe(200);
+
+    // Rotating the QR code invalidates the previous code.
+    const qrRes2 = await fetch(env.relay.url + "/v1/host/connect-code", { method: "POST", headers: hostHeaders, body: "{}" });
+    expect(qrRes2.status).toBe(201);
+    expect((await env.api("/v1/hosts/connect", "POST", { code: qr1.code }, userB.accessToken)).status).toBe(404);
+
+    // userB sees the shared host with collaborator role and can read workspaces & open ACP WS.
+    const hostsB = await body<{ hosts: Array<{ id: string; accessRole?: string; multiUser?: boolean }> }>(
+      await env.api("/v1/hosts", "GET", undefined, userB.accessToken),
+    );
+    expect(hostsB.hosts).toHaveLength(1);
+    expect(hostsB.hosts[0]).toMatchObject({ id: hostCreds.hostId, accessRole: "collaborator", multiUser: true });
+    expect((await env.api(`/v1/hosts/${hostCreds.hostId}/workspaces`, "GET", undefined, userB.accessToken)).status).toBe(200);
+
+    // Collaborator cannot perform owner-only admin/destructive actions.
+    expect((await env.api(`/v1/hosts/${hostCreds.hostId}/workspaces`, "PATCH", { allowedWorkspaces: ["/etc"] }, userB.accessToken)).status).toBe(403);
+    expect((await env.api(`/v1/hosts/${hostCreds.hostId}/logs`, "GET", undefined, userB.accessToken)).status).toBe(403);
+    expect((await env.api(`/v1/hosts/${hostCreds.hostId}`, "PATCH", { name: "Hijacked" }, userB.accessToken)).status).toBe(403);
+    expect((await env.api(`/v1/hosts/${hostCreds.hostId}`, "DELETE", undefined, userB.accessToken)).status).toBe(403);
+    expect((await env.api(`/v1/hosts/${hostCreds.hostId}/agents`, "POST", { name: "Evil", kind: "exec", command: "id" }, userB.accessToken)).status).toBe(403);
+    expect((await env.api(`/v1/hosts/${hostCreds.hostId}/agents/dsh/stop`, "POST", {}, userB.accessToken)).status).toBe(403);
+
+    // Tasks are isolated between collaborators while owner can still inspect them.
+    const taskBRes = await env.api(`/v1/hosts/${hostCreds.hostId}/agents/dsh/tasks`, "POST", { prompt: "hello" }, userB.accessToken);
+    expect(taskBRes.status).toBe(201);
+    const taskB = await body<{ taskId: string }>(taskBRes);
+    expect((await env.api(`/v1/tasks/${taskB.taskId}`, "GET", undefined, userB.accessToken)).status).toBe(200);
+    expect((await env.api(`/v1/tasks/${taskB.taskId}`, "GET", undefined, owner.accessToken)).status).toBe(200);
+    expect((await env.api(`/v1/tasks/${taskB.taskId}`, "GET", undefined, userC.accessToken)).status).toBe(404);
+
+    // Open concurrent ACP WebSockets for both userB and userC.
+    const openAcp = (token: string) => new Promise<{ ws: WebSocket; closed: Promise<number> }>((resolve, reject) => {
+      const ws = new WebSocket(`${env.relay.url.replace("http", "ws")}/v1/acp/${hostCreds.hostId}/dsh`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const closed = new Promise<number>(res => ws.once("close", code => res(code)));
+      ws.once("open", () => resolve({ ws, closed }));
+      ws.once("error", reject);
+    });
+    const acpB = await openAcp(userB.accessToken);
+    const acpC = await openAcp(userC.accessToken);
+    try {
+      // Kicking userB from the PC Host app immediately closes userB's ACP socket without closing userC's.
+      const kickB = await fetch(env.relay.url + `/v1/host/access/members/${encodeURIComponent(userB.user.id)}`, {
+        method: "DELETE", headers: hostHeaders,
+      });
+      expect(kickB.status).toBe(200);
+      expect(await acpB.closed).toBe(1008);
+      await expect((await env.api("/v1/hosts", "GET", undefined, userB.accessToken)).json()).resolves.toMatchObject({ hosts: [] });
+      expect(acpC.ws.readyState).toBe(WebSocket.OPEN);
+
+      // Owner can also add userB directly by email and userB can self-leave with /me.
+      expect((await env.api(`/v1/hosts/${hostCreds.hostId}/access/members`, "POST", { userId: "userb@example.com" }, owner.accessToken)).status).toBe(200);
+      expect((await env.api(`/v1/hosts/${hostCreds.hostId}/access/members/me`, "DELETE", undefined, userB.accessToken)).status).toBe(204);
+      await expect((await env.api("/v1/hosts", "GET", undefined, userB.accessToken)).json()).resolves.toMatchObject({ hosts: [] });
+
+      // Disabling multi-user mode immediately closes userC's ACP socket and hides the host from userC.
+      const disableRes = await fetch(env.relay.url + "/v1/host/access", {
+        method: "PATCH", headers: hostHeaders, body: JSON.stringify({ multiUser: false }),
+      });
+      expect(disableRes.status).toBe(200);
+      expect(await acpC.closed).toBe(1008);
+      const hostsCAfter = await body<{ hosts: unknown[] }>(await env.api("/v1/hosts", "GET", undefined, userC.accessToken));
+      expect(hostsCAfter.hosts).toHaveLength(0);
+    } finally {
+      acpB.ws.terminate();
+      acpC.ws.terminate();
+    }
+  });
+
+  it("supports host-initiated QR reverse pairing with pollSecret protection and one-time pickup", async () => {
+    const env = await setup();
+    const owner = await env.register({ email: "qr-owner@example.com", password: "correct horse battery staple", displayName: "QR Owner" });
+
+    const startRes = await env.api("/v1/pairing/host-sessions", "POST", {
+      host: { name: "Studio Mac", platform: "darwin-arm64", version: "0.0.42", agents: [] },
+    });
+    expect(startRes.status).toBe(201);
+    const started = await body<{ sessionId: string; code: string; pollSecret: string; connectUrl: string; deepLink: string }>(startRes);
+    expect(started.connectUrl).toContain(`/connect?pair=${encodeURIComponent(started.code)}`);
+
+    // Wrong pollSecret is rejected.
+    expect((await env.api(`/v1/pairing/host-sessions/${started.sessionId}/poll`, "POST", { pollSecret: "wrong" })).status).toBe(404);
+
+    // Pending before approval.
+    const pending = await body<{ status: string }>(
+      await env.api(`/v1/pairing/host-sessions/${started.sessionId}/poll`, "POST", { pollSecret: started.pollSecret }),
+    );
+    expect(pending.status).toBe("pending");
+
+    // Authenticated phone approves the pairing session with multiUser enabled.
+    const approveRes = await env.api("/v1/pairing/host-sessions/approve", "POST", { code: started.code, multiUser: true }, owner.accessToken);
+    expect(approveRes.status).toBe(200);
+    const approvedHost = (await body<{ host: { id: string; name: string; multiUser?: boolean } }>(approveRes)).host;
+    expect(approvedHost).toMatchObject({ name: "Studio Mac", multiUser: true });
+
+    // PC polls once and receives credentials; second poll is rejected (one-time pickup).
+    const pickedUp = await body<{ status: string; hostId: string; hostToken: string; publicUrl: string }>(
+      await env.api(`/v1/pairing/host-sessions/${started.sessionId}/poll`, "POST", { pollSecret: started.pollSecret }),
+    );
+    expect(pickedUp.status).toBe("approved");
+    expect(pickedUp.hostId).toBe(approvedHost.id);
+    expect(pickedUp.hostToken.length).toBeGreaterThanOrEqual(32);
+
+    expect((await env.api(`/v1/pairing/host-sessions/${started.sessionId}/poll`, "POST", { pollSecret: started.pollSecret })).status).toBe(404);
   });
 
 });

@@ -166,7 +166,7 @@ export class ClientTerminals {
     child.stdout?.on("data", append);
     child.stderr?.on("data", append);
     child.once("error", error => {
-      append(`\n[agentdeck] ${error.message}\n`);
+      append(`\n[osnova-deck] ${error.message}\n`);
       this.finish(entry, null, null);
     });
     child.once("close", (code, signal) => this.finish(entry, code, signal));

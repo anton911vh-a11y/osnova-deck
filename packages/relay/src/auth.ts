@@ -135,7 +135,12 @@ export class Auth {
       const hostSet = new Set(removedHostIds);
       data.users = data.users.filter(row => row.id !== targetUserId);
       data.sessions = data.sessions.filter(s => s.userId !== targetUserId);
-      data.hosts = data.hosts.filter(h => h.ownerId !== targetUserId);
+      data.hosts = data.hosts
+        .filter(h => h.ownerId !== targetUserId)
+        .map(h => h.members?.some(m => m.userId === targetUserId)
+          ? { ...h, members: h.members.filter(m => m.userId !== targetUserId) }
+          : h);
+      data.hostConnectCodes = data.hostConnectCodes.filter(c => !hostSet.has(c.hostId));
       data.pairingCodes = data.pairingCodes.filter(p => p.ownerId !== targetUserId);
       data.tasks = data.tasks.filter(t => !hostSet.has(t.hostId));
       const ownedHostSet = new Set(removedHostIds);
@@ -154,7 +159,7 @@ export class Auth {
     const email = this.email(body);
     const password = this.password(body);
     const user = this.store.snapshot.users.find(entry => entry.email === email);
-    const candidate = (await derive(password, user?.salt ?? "agentdeck-missing-user", 64) as Buffer).toString("hex");
+    const candidate = (await derive(password, user?.salt ?? "osnova-deck-missing-user", 64) as Buffer).toString("hex");
     if (!user || !equal(user.passwordHash, candidate)) throw unauthorized();
     return this.createSession(user, false);
   }

@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { once } from "node:events";
 import WebSocket, { WebSocketServer } from "ws";
 import { expect, it, vi } from "vitest";
-import type { TunnelFrame } from "@agentdeck/protocol";
+import type { TunnelFrame } from "@osnova-deck/protocol";
 import type { HostConfig } from "../src/config.ts";
 import { LocalProxy } from "../src/localProxy.ts";
 import { Tunnel } from "../src/tunnel.ts";
@@ -27,7 +27,7 @@ it("streams a chunked body, preserves Host, path and cookies, and aborts a local
     }
     response.setHeader("Set-Cookie", ["a=1", "b=2"]);
     response.setHeader("x-seen", [request.method, request.url, request.headers.host].join(" "));
-    response.setHeader("x-port-leaked", String("x-agentdeck-port" in request.headers));
+    response.setHeader("x-port-leaked", String("x-osnova-deck-port" in request.headers));
     request.pipe(response);
   });
   const aborted = vi.fn();
@@ -38,7 +38,7 @@ it("streams a chunked body, preserves Host, path and cookies, and aborts a local
     frames.push(frame);
     if (frame.type === "http.data") buffered = 5 * 1024 * 1024;
   }, () => buffered);
-  const headers = { host: "relay.example:443", "x-agentdeck-port": String(port) };
+  const headers = { host: "relay.example:443", "x-osnova-deck-port": String(port) };
   try {
     proxy.handle({
       type: "http.open", streamId: "h1", method: "POST", path: "/p?q=%2B", headers, hasBody: true,
@@ -71,8 +71,8 @@ it("streams a chunked body, preserves Host, path and cookies, and aborts a local
 it("blocks loopback proxy requests to unapproved ports when isPortAllowed is set", async () => {
   const frames: TunnelFrame[] = [];
   const proxy = new LocalProxy(frame => frames.push(frame), () => 0, port => port === 19001);
-  proxy.handle({ type: "http.open", streamId: "h-deny", method: "GET", path: "/", headers: { "x-agentdeck-port": "18080" }, hasBody: false });
-  proxy.handle({ type: "ws.open", streamId: "ws-deny", path: "/", headers: { "x-agentdeck-port": "18080" } });
+  proxy.handle({ type: "http.open", streamId: "h-deny", method: "GET", path: "/", headers: { "x-osnova-deck-port": "18080" }, hasBody: false });
+  proxy.handle({ type: "ws.open", streamId: "ws-deny", path: "/", headers: { "x-osnova-deck-port": "18080" } });
   expect(frames).toContainEqual(expect.objectContaining({ type: "http.error", streamId: "h-deny", code: "connect-failed" }));
   expect(frames).toContainEqual(expect.objectContaining({ type: "ws.close", streamId: "ws-deny", code: 1008 }));
   proxy.disconnect();
@@ -100,7 +100,7 @@ it("multiplexes hello, ping, commands, HTTP and WebSocket across a relay connect
   const host = { name: config.hostName, platform: "darwin-arm64", version: config.version,
     allowedWorkspaces: config.allowedWorkspaces, agents: [] };
   const received: TunnelFrame[] = [];
-  const headers = { host: "relay.example", "x-agentdeck-port": String(localPort) };
+  const headers = { host: "relay.example", "x-osnova-deck-port": String(localPort) };
   const state = vi.fn();
   const disconnect = vi.fn();
   const tunnel = new Tunnel(config, {
@@ -115,8 +115,8 @@ it("multiplexes hello, ping, commands, HTTP and WebSocket across a relay connect
   relay.on("connection", (peer, req) => {
     peers.push(peer);
     expect(req.headers.authorization).toBe("Bearer secret");
-    expect(req.headers["x-agentdeck-host-id"]).toBe("h1");
-    expect(req.headers["x-agentdeck-version"]).toBe("1");
+    expect(req.headers["x-osnova-deck-host-id"]).toBe("h1");
+    expect(req.headers["x-osnova-deck-version"]).toBe("1");
     peer.on("message", data => {
       const frame = JSON.parse(data.toString()) as TunnelFrame;
       received.push(frame);

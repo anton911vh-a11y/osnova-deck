@@ -90,7 +90,7 @@ export function renderAuth(): string {
             <span class="logo">
               <svg viewBox="0 0 32 32" width="20" height="20"><circle cx="16" cy="9.5" r="2.8" fill="#fff"/><circle cx="9" cy="21.5" r="2.8" fill="#fff"/><circle cx="23" cy="21.5" r="2.8" fill="#fff"/><path d="M15 11.6 10 19.4M17 11.6l5 7.8M11.6 21.5h8.8" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg>
             </span>
-            <span>AgentDeck <b>Desktop</b></span>
+            <span>OSnova-deck <b>Desktop</b></span>
           </div>
           <h1>Управляйте своими агентами с любого компьютера</h1>
           <p>Настольный клиент подключается к вашему Relay-серверу и работает с хостами так же, как Android-приложение: чаты с харнесами, разрешения, вложения, задачи и Web UI — всё с большого экрана.</p>
@@ -103,7 +103,7 @@ export function renderAuth(): string {
           <div class="muted small" style="margin-top:auto;padding-top:20px">Версия приложения: ${esc(S.boot?.appVersion ?? "—")}</div>
         </div>
         <form class="auth-form" data-form="auth">
-          <h2>${register ? "Создать аккаунт" : "Вход в AgentDeck"}</h2>
+          <h2>${register ? "Создать аккаунт" : "Вход в OSnova-deck"}</h2>
           <div class="sub">Укажите адрес своего Relay-сервера и данные аккаунта.</div>
           ${profilesHtml(profiles)}
           <div class="tabs">

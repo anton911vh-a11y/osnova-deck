@@ -1,6 +1,6 @@
 import http, { type ClientRequest, type IncomingMessage } from "node:http";
 import WebSocket, { type RawData } from "ws";
-import type { HttpOpenFrame, TunnelFrame, WsFrame, WsOpenFrame } from "@agentdeck/protocol";
+import type { HttpOpenFrame, TunnelFrame, WsFrame, WsOpenFrame } from "@osnova-deck/protocol";
 import { HostError, record, string } from "./util.ts";
 
 export type SendFrame = (frame: TunnelFrame) => void;
@@ -27,7 +27,7 @@ function localTarget(frame: HttpOpenFrame | WsOpenFrame) {
   let port = 0;
   for (const [name, value] of Object.entries(record(frame.headers))) {
     const header = string(value, "header value", true);
-    if (name.toLowerCase() === "x-agentdeck-port") {
+    if (name.toLowerCase() === "x-osnova-deck-port") {
       port = /^\d+$/.test(header) ? Number(header) : 0;
     } else {
       headers[name.toLowerCase()] = header;

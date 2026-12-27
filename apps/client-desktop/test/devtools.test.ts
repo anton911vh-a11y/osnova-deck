@@ -8,10 +8,10 @@ const api = {
   openHostPort: vi.fn(async () => ({ ok: true, port: 5173 })),
   closeHostPort: vi.fn(async () => ({ ok: true, port: 5173 })),
   listCheckpoints: vi.fn(async () => ({
-    checkpoints: [{ seq: 1, oid: "abcdef1234567890", refName: "refs/agentdeck/checkpoints/s1/0001", label: "До правок" }],
+    checkpoints: [{ seq: 1, oid: "abcdef1234567890", refName: "refs/osnova-deck/checkpoints/s1/0001", label: "До правок" }],
   })),
   createCheckpoint: vi.fn(async () => ({
-    seq: 2, oid: "9988776655443322", refName: "refs/agentdeck/checkpoints/s1/0002", label: "Снимок 2",
+    seq: 2, oid: "9988776655443322", refName: "refs/osnova-deck/checkpoints/s1/0002", label: "Снимок 2",
   })),
   diffCheckpoint: vi.fn(async () => ({
     fromOid: "abcdef1234567890", stat: "1 file changed, 3 insertions(+)", diff: "+const ok = true;",
@@ -58,7 +58,7 @@ const api = {
 
 Object.defineProperty(globalThis, "window", {
   configurable: true,
-  value: { agentdeck: api, confirm: () => true, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout },
+  value: { osnovaDeck: api, confirm: () => true, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout },
 });
 Object.defineProperty(globalThis, "document", {
   configurable: true,

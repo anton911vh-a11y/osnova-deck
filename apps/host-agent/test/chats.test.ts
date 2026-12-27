@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { zstdCompressSync } from "node:zlib";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { AcpHub, type AcpSessionUpdateParams } from "@agentdeck/acp-bridge";
-import { parseJsonRpcLine, type AgentInfo, type TunnelFrame } from "@agentdeck/protocol";
+import { AcpHub, type AcpSessionUpdateParams } from "@osnova-deck/acp-bridge";
+import { parseJsonRpcLine, type AgentInfo, type TunnelFrame } from "@osnova-deck/protocol";
 import { AcpManager } from "../src/acpManager.ts";
 import { AntigravityChats, antigravityMessages, parseAntigravityUsage } from "../src/chats/antigravityChats.ts";
 import { stageAttachments } from "../src/chats/attachments.ts";
@@ -19,8 +19,8 @@ import { versionFrom } from "../src/util.ts";
 
 let home: string;
 beforeEach(async () => {
-  home = await mkdtemp(join(tmpdir(), "agentdeck-chats-test-"));
-  vi.stubEnv("AGENTDECK_HOME", home);
+  home = await mkdtemp(join(tmpdir(), "osnova-deck-chats-test-"));
+  vi.stubEnv("OSNOVA_DECK_HOME", home);
   vi.stubEnv("CODEX_HOME", join(home, "codex-home"));
 });
 afterEach(async () => {
@@ -667,7 +667,7 @@ it("maps OpenCode ACP sessions, history, models, permission mode, branch and for
     request: vi.fn(async (method: string, params: any = {}) => {
       if (method === "session/list") return { sessions: [
         { sessionId: "oc1", cwd, title: "OpenCode chat", updatedAt: "2026-12-16T10:00:00Z" },
-        { sessionId: "oc-temp", cwd: join(tmpdir(), "agentdeck-temp"), title: "temp", updatedAt: "2026-12-16T11:00:00Z" },
+        { sessionId: "oc-temp", cwd: join(tmpdir(), "osnova-deck-temp"), title: "temp", updatedAt: "2026-12-16T11:00:00Z" },
       ] };
       if (method === "session/new") return { sessionId: "oc-new", configOptions };
       if (method === "session/fork") return { sessionId: "oc-fork", configOptions };

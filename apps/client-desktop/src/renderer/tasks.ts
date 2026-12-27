@@ -6,7 +6,7 @@ import {
 import { renderTokenEstimate } from "./tokens.ts";
 
 function historyStorageKey(): string {
-  return `agentdeck-desktop-tasks:${S.auth?.origin || "local"}:${S.auth?.user?.id || "anon"}`;
+  return `osnova-deck-desktop-tasks:${S.auth?.origin || "local"}:${S.auth?.user?.id || "anon"}`;
 }
 
 export function loadTaskHistory(): void {

@@ -166,7 +166,7 @@ describe("leader engine planning", () => {
   });
 
   it("keeps expert skills on team actors through relay validation", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "agentdeck-leader-rooms-"));
+    const dir = await mkdtemp(join(tmpdir(), "osnova-deck-leader-rooms-"));
     cleanup.push(() => rm(dir, { recursive: true, force: true }));
     const store = new Store(dir, "secret-1234567890");
     const rooms = new Rooms(store);
@@ -232,6 +232,34 @@ describe("leader engine planning", () => {
     const failed = commands.find(command => command.cmd === "rooms.tasks.finish" && command.payload.taskId === "rtask-000002")!;
     expect(String(failed.payload.summary)).toContain("relay перезапущен");
     await vi.waitFor(() => expect(engine.isRunning("room_restore", "rtask-000001")).toBe(false));
+  });
+
+  it("refuses to dispatch to unconsented hosts even if present in room team metadata", async () => {
+    const startedTasks: string[] = [];
+    const engine = new LeaderEngine({
+      room: () => undefined,
+      hosts: () => [
+        { id: "h_owner", ownerId: "u1", online: true, agents: [zcode] },
+        { id: "h_victim", ownerId: "u2", online: true, agents: [claude] },
+      ],
+      roomCommand: async () => ({ taskId: "rtask-000050" }),
+      createTask: async hostId => { startedTasks.push(hostId); return { taskId: "exec-1" }; },
+    });
+    const room: Room = {
+      id: "room_consent", name: "Consent", projectPath: "/work", ownerId: "u1", hostId: "h_owner",
+      members: [
+        { userId: "u1", displayName: "Owner", email: "o@example.com", role: "owner", joinedAt: "2026-01-01T00:00:00.000Z" },
+        { userId: "u2", displayName: "Member", email: "m@example.com", role: "member", joinedAt: "2026-01-01T00:00:00.000Z" },
+      ],
+      invitations: [],
+      hostConsents: { h_owner: "2026-01-01T00:00:00.000Z" },
+      team: { mode: "manual", experts: { review: "agent:h_victim:claude" } },
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    const result = await engine.start(room, { id: "rtask-000049", title: "Do work", prompt: "Do work" });
+    expect(result.started).toBe(false);
+    expect(result.reason).toBe("no-executors");
+    expect(startedTasks).toEqual([]);
   });
 
 });

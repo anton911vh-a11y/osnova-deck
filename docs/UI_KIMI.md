@@ -1,4 +1,4 @@
-# AgentDeck — Спецификация мобильного UI в стиле Kimi / Claude
+# OSnova-deck — Спецификация мобильного UI в стиле Kimi / Claude
 
 Статус: дизайн-спецификация для Android-разработчика (v1).  
 Язык интерфейса: **русский**. Тема по умолчанию: **тёмная (minimal dark Kimi/Claude)**.  
@@ -12,7 +12,7 @@
 
 1. **Светлая дефолтная Material 3 тема** — фиолетовые пузыри и белые экраны вместо спокойного тёмного минималистичного интерфейса.
 2. **Плоский технический список** — в каждой строке торчат полные пути (`/home/user/projects/my-backend · deepseek-f...`), длинные сырые превью и технические хостнеймы (`DeepSeek Harness · my-laptop.local`).
-3. **Шум из сабагентов и тестовых сессий** — по фактическому срезу `~/.dsh/storages/session_projcache/sessions/*.json` из 95 сессий 60 являются сабагентами (`rows.subagent.val.identity != null`), ещё ~12 — e2e/smoke-тестами (`Reply with exactly: OK`, `cwd` в `/var/folders/.../T/agentdeck-chats-*` или `agentdeck-e2e-workspace`).
+3. **Шум из сабагентов и тестовых сессий** — по фактическому срезу `~/.dsh/storages/session_projcache/sessions/*.json` из 95 сессий 60 являются сабагентами (`rows.subagent.val.identity != null`), ещё ~12 — e2e/smoke-тестами (`Reply with exactly: OK`, `cwd` в `/var/folders/.../T/osnova-deck-chats-*` или `osnova-deck-e2e-workspace`).
 4. **Перегруженный экран чата** — сверху стопка из 2–3 чипов (`Модель`, `Глубина рассуждения`, `Режим`) съедает высоту экрана; ответы ассистента завёрнуты в гигантскую фиолетовую карточку; Markdown (`##`, `` `code` ``, `[file](file:///...)`) отображается сырым текстом.
 5. **Лишний bottom bar** — `DeckTabs` (`Чаты` / `Компьютеры` / `Настройки`) отнимает ~80 dp и ломает привычную мобильную модель Kimi / Claude, где главный экран — чат, а навигация и история живут в левом drawer.
 
@@ -344,10 +344,10 @@
 
 ## 3. Иерархия Jetpack Compose компонентов
 
-### 3.1 Рекомендуемая структура файлов (`android/app/src/main/java/com/agentdeck/app/`)
+### 3.1 Рекомендуемая структура файлов (`android/app/src/main/java/com/osnovadeck/app/`)
 
 ```text
-com/agentdeck/app/
+com/osnovadeck/app/
   MainActivity.kt              # enableEdgeToEdge(dark), KimiTheme, NavHost без DeckTabs
   ChatsRepository.kt           # + поля source, agentId в ChatSummary
   ChatsViewModel.kt            # + ChatRoom.model, Draft state, PendingCreate, recentModels, project filter
@@ -631,7 +631,7 @@ internal data class WorkspaceChoice(
 1. **Пустой чат**: `chat.title.isBlank() && chat.preview.isNullOrBlank()`.
 2. **Временный / тестовый путь `cwd`** (нормализованный lowercase):
    - начинается с `/var/folders/`, `/private/var/folders/`, `/tmp/`, `/private/tmp/`
-   - содержит сегмент `agentdeck-chats-`, `agentdeck-e2e`, `agentdeck-smoke`, `agentdeck-test`
+   - содержит сегмент `osnova-deck-chats-`, `osnova-deck-e2e`, `osnova-deck-smoke`, `osnova-deck-test`
 3. **Тестовый / smoke-промпт** (`title.trim()` или `preview.trim()` без учёта регистра):
    - точное совпадение или префикс: `reply with exactly: ok`, `reply with one word: ok`, `reply with ok`, `acknowledge` (при длине заголовка `< 40`)
 4. **Признаки сабагента в `preview` / `title`**:
@@ -756,7 +756,7 @@ if (asRecord(val("subagent")).identity) return undefined;
 - [ ] **P0.2. Каталог чатов, фильтрация и группировка (`ui/catalog/ChatCatalog.kt`, `ChatsRepository.kt`)**
   - Добавить `source: String? = null`, `agentId: String? = null` в `ChatSummary`.
   - Реализовать `isHiddenChat`, `normalizePath`, `isGeneralWorkspace`, `disambiguateProjectNames`, `buildChatCatalog`, `cleanTitle`, `compactChatTime`.
-  - Написать unit-тесты `android/app/src/test/java/com/agentdeck/app/ChatCatalogTest.kt` (проверка фильтрации `/var/folders/...`, `agentdeck-e2e-workspace`, `Reply with exactly: OK`, сабагентских превью, коллизий имён папок, группировки `«Общие»`, поиска и сортировки).
+  - Написать unit-тесты `android/app/src/test/java/com/osnovadeck/app/ChatCatalogTest.kt` (проверка фильтрации `/var/folders/...`, `osnova-deck-e2e-workspace`, `Reply with exactly: OK`, сабагентских превью, коллизий имён папок, группировки `«Общие»`, поиска и сортировки).
 - [ ] **P0.3. Обновление `ChatsViewModel.kt` и `Relay.kt` (`AppContainer`)**
   - Добавить `model: String?` в `ChatRoom`; `hosts`, `draftCwd`, `cachedModelOptions` в `ChatsState`.
   - Реализовать `sendInDraft(text, cwd, model)` (создание сессии + автоматический `setOption` модели при наличии + немедленный `session/prompt`).
@@ -807,7 +807,7 @@ if (asRecord(val("subagent")).identity) return undefined;
 2. **Проверка на эмуляторе против production relay (`https://relay.example.com:8444`)**:
    - Вход под владельцем → открывается тёмный Kimi-экран без нижней панели вкладок и без белой/фиолетовой темы.
    - Свайп вправо / тап `☰` → открывается `KimiDrawer`: виден профиль, скруглённый поиск, 3-сегментный `AppSwitcher` (`Harness` / `Antigravity` / `Codex`), секция «Проекты» (`my-backend`, `web-app`, `mobile-app`, …) и «История чатов», сгруппированная под папками проектов.
-   - В списке **нет** `Reply with exactly: OK`, `/var/folders/...`, `agentdeck-e2e-workspace` и сабагентских промптов.
+   - В списке **нет** `Reply with exactly: OK`, `/var/folders/...`, `osnova-deck-e2e-workspace` и сабагентских промптов.
    - Переключение между `Harness`, `Antigravity` и `Codex` обновляет проекты и историю внутри drawer.
    - Тап по реальному чату в любом из трёх агентов открывает полную историю (user справа, assistant на всю ширину с отформатированным Markdown, thinking свёрнут, tool-карточки свёрнуты), сверху отображается `ModelSelectorChip`, тап по нему позволяет сменить модель/effort, отправка сообщения стримится и останавливается кнопкой `■`.
    - `NewChatSheet` позволяет выбрать агента, проект из списка папок и модель и начать новый диалог.

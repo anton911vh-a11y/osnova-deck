@@ -1,6 +1,6 @@
 import { beforeAll, expect, test, vi } from "vitest";
 
-Object.defineProperty(globalThis, "window", { configurable: true, value: { agentdeck: {} } });
+Object.defineProperty(globalThis, "window", { configurable: true, value: { osnovaDeck: {} } });
 
 let chatView: typeof import("../src/renderer/chat-view.ts");
 let chat: typeof import("../src/renderer/chat.ts");

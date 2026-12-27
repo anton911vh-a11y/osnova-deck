@@ -1,4 +1,4 @@
-import type { JsonRpcErrorObject, JsonRpcMessage } from "@agentdeck/protocol";
+import type { JsonRpcErrorObject, JsonRpcMessage } from "@osnova-deck/protocol";
 
 export function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)

@@ -4,7 +4,7 @@
   "version": "0.0.40",
   "status": "implemented-in-app",
   "createdAt": "2026-12-17",
-  "spaceRoot": "~/.agentdeck/shared",
+  "spaceRoot": "~/.osnova-deck/shared",
   "directories": {
     "knowledge": "общие знания и _drafts/<agent>/",
     "tasks": "queue.jsonl, <taskId>.json, <taskId>.result.json, <taskId>.shared.json",

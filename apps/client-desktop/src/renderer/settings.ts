@@ -51,16 +51,16 @@ export function renderSettingsView(): string {
       <div class="card-head">
         <div>
           <h2>О приложении</h2>
-          <p>AgentDeck Desktop — настольный клиент для управления удалёнными агентами через ваш Relay.</p>
+          <p>OSnova-deck Desktop — настольный клиент для управления удалёнными агентами через ваш Relay.</p>
         </div>
       </div>
       <div class="kv">
-        <div class="kv-row"><span>Версия</span><span>AgentDeck Desktop ${esc(S.boot?.appVersion || "—")}</span></div>
+        <div class="kv-row"><span>Версия</span><span>OSnova-deck Desktop ${esc(S.boot?.appVersion || "—")}</span></div>
         <div class="kv-row"><span>Платформа</span><span>${esc(S.boot?.platform || "—")}</span></div>
       </div>
       <div class="row" style="margin-top:12px">
         <button class="btn small" type="button" data-action="open-github">GitHub репозиторий</button>
-        <button class="btn small" type="button" data-action="open-releases">Установщики AgentDeck Host</button>
+        <button class="btn small" type="button" data-action="open-releases">Установщики OSnova-deck Host</button>
       </div>
     </div>`;
 }

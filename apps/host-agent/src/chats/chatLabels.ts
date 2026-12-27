@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { ChatOpenResult, ChatSummary } from "@agentdeck/protocol";
+import type { ChatOpenResult, ChatSummary } from "@osnova-deck/protocol";
 
 interface StoredChatLabels {
   chats: Record<string, string>;

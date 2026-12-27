@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
-import type { Logger } from "@agentdeck/acp-bridge";
+import type { Logger } from "@osnova-deck/acp-bridge";
 import { detached, prepareSpawn, stopChild } from "../util.ts";
 import { asRecord, asText } from "./types.ts";
 
@@ -86,7 +86,7 @@ export class CodexAppServer {
       }
     });
     connection.ready = this.sendRequest(connection, "initialize", {
-      clientInfo: { name: "AgentDeck", title: "AgentDeck", version: "1.0.0" },
+      clientInfo: { name: "OSnova-deck", title: "OSnova-deck", version: "1.0.0" },
       capabilities: { experimentalApi: true, requestAttestation: false },
     }).then(() => this.write(connection, { method: "initialized" })).catch((error: Error) => {
       fail(error);

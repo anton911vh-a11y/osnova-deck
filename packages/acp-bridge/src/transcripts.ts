@@ -1,6 +1,6 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { TranscriptEntry } from "@agentdeck/protocol";
+import type { TranscriptEntry } from "@osnova-deck/protocol";
 import { record } from "./rpc.js";
 
 function pathComponent(id: string): string {

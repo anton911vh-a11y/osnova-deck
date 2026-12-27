@@ -1,5 +1,5 @@
 /**
- * Verify a deployed AgentDeck relay end-to-end through the public internet.
+ * Verify a deployed OSnova-deck relay end-to-end through the public internet.
  *
  * Usage:
  *   RELAY_URL=https://relay.example.com EMAIL=... PASSWORD=... \
@@ -71,7 +71,7 @@ async function acp(hostId: string, agentId: string, token: string) {
   });
   await new Promise<void>((resolve, reject) => { ws.once("open", resolve); ws.once("error", reject); });
   try {
-    const init = await send("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "agentdeck-verify", version: "1.0.0" } });
+    const init = await send("initialize", { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "osnova-deck-verify", version: "1.0.0" } });
     if (init.error) throw new Error(agentId + " initialize: " + JSON.stringify(init.error));
     log(agentId + " ACP initialize: " + (init.result?.agentInfo?.name ?? "ok"));
     const cwd = process.env.WORKSPACE ?? process.env.HOME ?? "/tmp";

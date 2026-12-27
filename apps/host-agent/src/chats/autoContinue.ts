@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { AgentQuotaInfo, QuotaAutoContinueInfo } from "@agentdeck/protocol";
+import type { AgentQuotaInfo, QuotaAutoContinueInfo } from "@osnova-deck/protocol";
 import { loadAgentPrefs, readJson, saveAgentPrefs, writeJson, type AgentPrefs } from "../config.ts";
 import { asArray, asRecord, asText } from "./types.ts";
 

@@ -4,10 +4,10 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import type { AcpInitializeResult } from "@agentdeck/protocol";
-import type { AgentQuotaInfo, ChatBranchRequest, ChatMessage, ChatNewRequest, ChatOpenResult, ChatSummary, ChatToolCall, PermissionMode, SubagentSettings } from "@agentdeck/protocol";
-import type { Logger } from "@agentdeck/acp-bridge";
-import { agentDeckHome, loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "../config.ts";
+import type { AcpInitializeResult } from "@osnova-deck/protocol";
+import type { AgentQuotaInfo, ChatBranchRequest, ChatMessage, ChatNewRequest, ChatOpenResult, ChatSummary, ChatToolCall, PermissionMode, SubagentSettings } from "@osnova-deck/protocol";
+import type { Logger } from "@osnova-deck/acp-bridge";
+import { osnovaDeckHome, loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "../config.ts";
 import { findMultiToolAsar, findMultiToolDatabasePath, multiToolGatewayEnv, parseMultiToolQuota, readMultiToolGatewayToken, readMultiToolModelCatalog, readMultiToolQuota } from "../multitoolAgent.ts";
 import {
   asArray, asRecord, asText, formatBranchContext, isoDate, isTemporaryCwd, newestFirst, PERMISSION_MODE_OPTIONS,
@@ -18,15 +18,15 @@ const SIDECAR_SCRIPT = [
   'import fs from "node:fs";',
   'import path from "node:path";',
   'import { pathToFileURL } from "node:url";',
-  'const asar = process.env.AGENTDECK_MULTITOOL_ASAR;',
-  'const port = Number(process.env.AGENTDECK_MULTITOOL_PORT);',
+  'const asar = process.env.OSNOVA_DECK_MULTITOOL_ASAR;',
+  'const port = Number(process.env.OSNOVA_DECK_MULTITOOL_PORT);',
   'const password = process.env.OPENCODE_SERVER_PASSWORD;',
   'const startup = JSON.parse(fs.readFileSync(path.join(asar, "out/main/startup-imports.json"), "utf8"));',
   'const mod = await import(pathToFileURL(path.join(asar, "out/main", startup.sidecar)).href);',
   'try { await mod.Log?.init?.({ level: "WARN" }); } catch {}',
   'const listener = await mod.Server.listen({ port, hostname: "127.0.0.1", username: "opencode", password, cors: ["oc://renderer"] });',
-  'console.log("AGENTDECK_MULTITOOL_READY " + listener.port);',
-  'const parentPid = Number(process.env.AGENTDECK_PARENT_PID || "0");',
+  'console.log("OSNOVA_DECK_MULTITOOL_READY " + listener.port);',
+  'const parentPid = Number(process.env.OSNOVA_DECK_PARENT_PID || "0");',
   'if (Number.isInteger(parentPid) && parentPid > 0) {',
   '  setInterval(() => { try { process.kill(parentPid, 0); } catch { try { listener.stop(true); } catch {} process.exit(0); } }, 2000).unref();',
   '}',
@@ -199,7 +199,7 @@ export class MultiToolChats implements CustomChatBackend {
   private readonly knownSessions = new Set<string>();
 
   constructor(options: MultiToolChatsOptions, emitUpdate?: UpdateCallback) {
-    this.deckHome = options.deckHome ?? agentDeckHome();
+    this.deckHome = options.deckHome ?? osnovaDeckHome();
     this.workspaces = options.workspaces ?? [];
     this.executable = options.executable;
     this.logger = options.logger;
@@ -273,9 +273,9 @@ export class MultiToolChats implements CustomChatBackend {
       OPENCODE_CLIENT: "desktop",
       OPENCODE_SERVER_USERNAME: "opencode",
       OPENCODE_SERVER_PASSWORD: this.password,
-      AGENTDECK_MULTITOOL_ASAR: asar,
-      AGENTDECK_MULTITOOL_PORT: String(this.port),
-      AGENTDECK_PARENT_PID: String(process.pid),
+      OSNOVA_DECK_MULTITOOL_ASAR: asar,
+      OSNOVA_DECK_MULTITOOL_PORT: String(this.port),
+      OSNOVA_DECK_PARENT_PID: String(process.pid),
     };
     let stderr = "";
     let stdout = "";
@@ -295,7 +295,7 @@ export class MultiToolChats implements CustomChatBackend {
       const timer = setTimeout(() => reject(new Error("MultiTool sidecar did not start in time" + (stderr ? ": " + stderr.slice(-400) : ""))), 25_000);
       child.stdout?.on("data", (chunk: Buffer) => {
         buffer += String(chunk);
-        const match = /AGENTDECK_MULTITOOL_READY (\d+)/.exec(buffer);
+        const match = /OSNOVA_DECK_MULTITOOL_READY (\d+)/.exec(buffer);
         if (match) { clearTimeout(timer); resolve(Number(match[1])); }
       });
       child.once("exit", code => { clearTimeout(timer); reject(new Error("MultiTool sidecar exited with code " + code + (stderr ? ": " + stderr.slice(-400) : ""))); });

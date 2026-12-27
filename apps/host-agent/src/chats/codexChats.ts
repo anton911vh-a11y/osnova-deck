@@ -1,13 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { isDangerousCommand, isWithinCwd } from "@agentdeck/acp-bridge";
+import { isDangerousCommand, isWithinCwd } from "@osnova-deck/acp-bridge";
 import type {
   AcpInitializeResult, AcpSessionUpdate, AgentQuotaInfo, ChatBranchRequest, ChatImageAttachment, ChatMessage,
   ChatNewRequest, ChatOpenResult, ChatSummary, ChatToolCall, PermissionMode, SubagentSettings, UsageLimitWindow,
-} from "@agentdeck/protocol";
+} from "@osnova-deck/protocol";
 import { homedir } from "node:os";
 import { basename, extname, join, sep } from "node:path";
-import { agentDeckHome, loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "../config.ts";
+import { osnovaDeckHome, loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "../config.ts";
 import { stageAttachments, uploadsDir } from "./attachments.ts";
 import { CodexAppServer, type CodexAppServerOptions } from "./codexAppServer.ts";
 import {
@@ -316,7 +316,7 @@ export class CodexChats implements CustomChatBackend {
     },
     private readonly update: SendUpdate,
   ) {
-    this.deckHome = opts.deckHome ?? agentDeckHome();
+    this.deckHome = opts.deckHome ?? osnovaDeckHome();
     this.server = new CodexAppServer({
       ...opts,
       onNotification: (method, params) => this.notification(method, params),

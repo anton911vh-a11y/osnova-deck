@@ -3,9 +3,11 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
+import { HOST_ID_HEADER, type HostAccessInfo, type HostConnectCode } from "@osnova-deck/protocol";
 import { tailLines, validateRelayUrl } from "./desktop-utils.ts";
 import type {
-  ActionResult, AgentView, DaemonView, DesktopPrefs, DesktopState, HostConfigView, PairInput, PairLink, TunnelState,
+  AccessResult, ActionResult, AgentView, ConnectCodeResult, DaemonView, DesktopPrefs, DesktopState,
+  HostConfigView, PairInput, PairLink, QrPairingPollResult, QrPairingStartInput, QrPairingStartResult, TunnelState,
 } from "./shared.ts";
 
 const DEFAULT_PREFS: DesktopPrefs = { autoStart: false, minimizeToTray: true };
@@ -37,8 +39,8 @@ export interface HostControllerOptions {
   platform: string;
 }
 
-export function resolveAgentDeckHome(): string {
-  return resolve(process.env.AGENTDECK_HOME || join(homedir(), ".agentdeck"));
+export function resolveOSnovaDeckHome(): string {
+  return resolve(process.env.OSNOVA_DECK_HOME || join(homedir(), ".osnova-deck"));
 }
 
 function isAlive(pid: unknown): boolean {
@@ -117,13 +119,24 @@ function friendlyPairError(stderr: string): string {
   const http = /Pairing failed \(HTTP (\d+)\)/i.exec(text);
   if (http) {
     const status = Number(http[1]);
-    if (status === 404 || status === 410) return "Код привязки не найден или уже истёк. Создайте новый код в приложении AgentDeck.";
+    if (status === 404 || status === 410) return "Код привязки не найден или уже истёк. Создайте новый код в приложении OSnova-deck.";
     if (status === 400) return "Relay отклонил данные привязки. Проверьте адрес Relay и код.";
     return `Relay отклонил привязку (HTTP ${status}). Попробуйте создать новый код.`;
   }
   if (/Relay returned invalid host credentials/i.test(text)) return "Relay вернул некорректные данные привязки.";
   if (/not paired/i.test(text)) return "Компьютер ещё не привязан.";
   return text || "Не удалось выполнить операцию";
+}
+
+interface PendingQrPairing {
+  relay: string;
+  hostName: string;
+  sessionId: string;
+  pollSecret: string;
+  code: string;
+  expiresAt: string;
+  connectUrl: string;
+  deepLink: string;
 }
 
 export class HostController {
@@ -142,6 +155,7 @@ export class HostController {
   private busy: string | null = null;
   private lastError: string | null = null;
   private deepLink: PairLink | null = null;
+  private qrPairing: PendingQrPairing | null = null;
   private prefs: DesktopPrefs = { ...DEFAULT_PREFS };
   private prefsLoaded = false;
   private onlineSince = 0;
@@ -249,8 +263,8 @@ export class HostController {
     return {
       ...process.env,
       ELECTRON_RUN_AS_NODE: "1",
-      AGENTDECK_HOME: this.home,
-      AGENTDECK_PARENT_PID: String(process.pid),
+      OSNOVA_DECK_HOME: this.home,
+      OSNOVA_DECK_PARENT_PID: String(process.pid),
       PATH: enrichPath(process.env.PATH, homedir()),
     };
   }
@@ -389,11 +403,12 @@ export class HostController {
     const relay = input.relay.trim().replace(/\/+$/, "");
     const code = input.code.trim().toUpperCase();
     if (!code || code.length > 64) return { ok: false, error: "Укажите код привязки" };
-    const name = (input.name.trim() || hostname() || "AgentDeck Host").slice(0, 80);
+    const name = (input.name.trim() || hostname() || "OSnova-deck Host").slice(0, 80);
     if (!existsSync(this.entrypoint)) {
       return { ok: false, error: "Не найден встроенный Host Agent. Переустановите приложение." };
     }
     this.lastError = null;
+    this.qrPairing = null;
     return this.withBusy("pair", async () => {
       try {
         const result = await this.runCli(["pair", code, "--relay", relay, "--name", name]);
@@ -422,6 +437,7 @@ export class HostController {
   async unpair(): Promise<ActionResult> {
     if (this.busy) return { ok: false, error: "Дождитесь завершения текущей операции" };
     return this.withBusy("unpair", async () => {
+      this.qrPairing = null;
       this.restartAt = 0;
       await this.stopChild();
       try {
@@ -445,7 +461,7 @@ export class HostController {
     const status = this.readStatus();
     const external = status && status.hostId === config.hostId && isAlive(status.pid) && status.pid !== this.child?.pid;
     if (external) {
-      return { ok: false, error: "Демон запущен как системная служба. Перезапустите службу AgentDeck Host вручную." };
+      return { ok: false, error: "Демон запущен как системная служба. Перезапустите службу OSnova-deck Host вручную." };
     }
     return this.withBusy("rescan", async () => {
       await this.restartDaemon();
@@ -459,7 +475,7 @@ export class HostController {
     const status = this.readStatus();
     const external = status && status.hostId === initial.hostId && isAlive(status.pid) && status.pid !== this.child?.pid;
     if (external) {
-      return { ok: false, error: "Демон запущен как системная служба. Перезапустите службу AgentDeck Host после изменения настроек." };
+      return { ok: false, error: "Демон запущен как системная служба. Перезапустите службу OSnova-deck Host после изменения настроек." };
     }
     // Stop our daemon first so it cannot overwrite the config after we read it.
     await this.stopChild();
@@ -533,6 +549,212 @@ export class HostController {
 
   setLastError(message: string | null): void {
     this.lastError = message;
+  }
+
+  private async relayJson(
+    url: string,
+    method: string,
+    options: { body?: unknown; headers?: Record<string, string>; timeoutMs?: number } = {},
+  ): Promise<{ ok: boolean; status: number; data: Record<string, unknown>; error?: string }> {
+    const headers: Record<string, string> = { ...(options.headers ?? {}) };
+    if (options.body !== undefined) headers["content-type"] = "application/json";
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method,
+        headers,
+        body: options.body === undefined ? undefined : JSON.stringify(options.body),
+        redirect: "error",
+        signal: AbortSignal.timeout(options.timeoutMs ?? 15_000),
+      });
+    } catch {
+      return { ok: false, status: 0, data: {}, error: "Не удалось связаться с Relay-сервером. Проверьте адрес и интернет." };
+    }
+    let data: Record<string, unknown> = {};
+    try {
+      const text = await response.text();
+      if (text) data = asRecord(JSON.parse(text));
+    } catch {
+      data = {};
+    }
+    if (!response.ok) {
+      const errObj = asRecord(data.error);
+      const rawMsg = typeof errObj.message === "string" && errObj.message.trim() ? errObj.message.trim() : "";
+      const fallback = response.status === 401
+        ? "Токен хоста не принят Relay-сервером. Возможно, компьютер был удалён — перепривяжите его."
+        : response.status === 429
+          ? "Слишком много запросов. Подождите несколько секунд."
+          : `Ошибка Relay (HTTP ${response.status})`;
+      return { ok: false, status: response.status, data, error: rawMsg || fallback };
+    }
+    return { ok: true, status: response.status, data };
+  }
+
+  private hostAuthHeaders(config: HostConfigFile): Record<string, string> {
+    return {
+      authorization: `Bearer ${config.hostToken}`,
+      [HOST_ID_HEADER]: config.hostId,
+    };
+  }
+
+  async getAccess(): Promise<AccessResult> {
+    const config = this.readRawConfig();
+    if (!config) return { ok: false, error: "Компьютер не привязан" };
+    const url = new URL("/v1/host/access", config.relayUrl).toString();
+    const res = await this.relayJson(url, "GET", { headers: this.hostAuthHeaders(config) });
+    if (!res.ok) return { ok: false, error: res.error };
+    const access = res.data.access as HostAccessInfo | undefined;
+    if (!access || typeof access.hostId !== "string") {
+      return { ok: false, error: "Relay вернул некорректные данные доступа" };
+    }
+    return { ok: true, access };
+  }
+
+  async setMultiUser(enabled: boolean): Promise<AccessResult> {
+    const config = this.readRawConfig();
+    if (!config) return { ok: false, error: "Компьютер не привязан" };
+    const url = new URL("/v1/host/access", config.relayUrl).toString();
+    const res = await this.relayJson(url, "PATCH", {
+      headers: this.hostAuthHeaders(config),
+      body: { multiUser: Boolean(enabled) },
+    });
+    if (!res.ok) return { ok: false, error: res.error };
+    const access = res.data.access as HostAccessInfo | undefined;
+    if (!access || typeof access.hostId !== "string") {
+      return { ok: false, error: "Relay вернул некорректные данные доступа" };
+    }
+    return { ok: true, access };
+  }
+
+  async removeMember(userId: string): Promise<AccessResult> {
+    const config = this.readRawConfig();
+    if (!config) return { ok: false, error: "Компьютер не привязан" };
+    const cleanId = userId.trim();
+    if (!cleanId) return { ok: false, error: "Некорректный идентификатор пользователя" };
+    const url = new URL(`/v1/host/access/members/${encodeURIComponent(cleanId)}`, config.relayUrl).toString();
+    const res = await this.relayJson(url, "DELETE", { headers: this.hostAuthHeaders(config) });
+    if (!res.ok) return { ok: false, error: res.error };
+    const access = res.data.access as HostAccessInfo | undefined;
+    if (!access || typeof access.hostId !== "string") {
+      return { ok: false, error: "Relay вернул некорректные данные доступа" };
+    }
+    return { ok: true, access };
+  }
+
+  async createConnectCode(): Promise<ConnectCodeResult> {
+    const config = this.readRawConfig();
+    if (!config) return { ok: false, error: "Компьютер не привязан" };
+    const url = new URL("/v1/host/connect-code", config.relayUrl).toString();
+    const res = await this.relayJson(url, "POST", {
+      headers: this.hostAuthHeaders(config),
+      body: {},
+    });
+    if (!res.ok) return { ok: false, error: res.error };
+    const connect = res.data as unknown as HostConnectCode;
+    if (typeof connect.code !== "string" || typeof connect.connectUrl !== "string") {
+      return { ok: false, error: "Relay вернул некорректный QR-код подключения" };
+    }
+    return { ok: true, connect };
+  }
+
+  async startQrPairing(input: QrPairingStartInput): Promise<QrPairingStartResult> {
+    if (this.busy) return { ok: false, error: "Дождитесь завершения текущей операции" };
+    const relayError = validateRelayUrl(input.relay);
+    if (relayError) return { ok: false, error: relayError };
+    const relay = input.relay.trim().replace(/\/+$/, "");
+    const hostName = (input.name.trim() || hostname() || "OSnova-deck Host").slice(0, 80);
+    const url = new URL("/v1/pairing/host-sessions", relay).toString();
+    const res = await this.relayJson(url, "POST", {
+      body: {
+        host: {
+          name: hostName,
+          platform: `${this.platform}-${process.arch}`,
+          version: this.appVersion,
+          agents: [],
+        },
+      },
+    });
+    if (!res.ok) return { ok: false, error: res.error };
+    const sessionId = typeof res.data.sessionId === "string" ? res.data.sessionId : "";
+    const code = typeof res.data.code === "string" ? res.data.code : "";
+    const pollSecret = typeof res.data.pollSecret === "string" ? res.data.pollSecret : "";
+    const expiresAt = typeof res.data.expiresAt === "string" ? res.data.expiresAt : "";
+    const connectUrl = typeof res.data.connectUrl === "string" ? res.data.connectUrl : "";
+    const deepLink = typeof res.data.deepLink === "string" ? res.data.deepLink : "";
+    if (!sessionId || !code || !pollSecret || !connectUrl) {
+      return { ok: false, error: "Relay не поддерживает привязку по QR-коду или вернул некорректный ответ" };
+    }
+    this.qrPairing = { relay, hostName, sessionId, pollSecret, code, expiresAt, connectUrl, deepLink };
+    return {
+      ok: true,
+      session: { sessionId, code, expiresAt, connectUrl, deepLink, relay, hostName },
+    };
+  }
+
+  async pollQrPairing(): Promise<QrPairingPollResult> {
+    const active = this.qrPairing;
+    if (!active) return { ok: true, status: "expired" };
+    const url = new URL(`/v1/pairing/host-sessions/${encodeURIComponent(active.sessionId)}/poll`, active.relay).toString();
+    const res = await this.relayJson(url, "POST", {
+      body: { pollSecret: active.pollSecret },
+      timeoutMs: 10_000,
+    });
+    if (!res.ok) {
+      if (res.status === 404 || res.status === 410) {
+        this.qrPairing = null;
+        return { ok: true, status: "expired" };
+      }
+      return { ok: false, error: res.error };
+    }
+    const status = res.data.status;
+    if (status === "expired") {
+      this.qrPairing = null;
+      return { ok: true, status: "expired" };
+    }
+    if (status === "pending") {
+      return { ok: true, status: "pending" };
+    }
+    if (status === "approved") {
+      const hostId = typeof res.data.hostId === "string" ? res.data.hostId : "";
+      const hostToken = typeof res.data.hostToken === "string" ? res.data.hostToken : "";
+      if (!/^[\w-]+$/.test(hostId) || !/^[\x21-\x7e]+$/.test(hostToken)) {
+        this.qrPairing = null;
+        return { ok: false, error: "Relay вернул некорректные учётные данные хоста" };
+      }
+      const homeDir = homedir();
+      const config: HostConfigFile = {
+        relayUrl: active.relay,
+        hostId,
+        hostToken,
+        hostName: active.hostName,
+        version: this.appVersion,
+        allowedWorkspaces: [...new Set([join(homeDir, "Documents"), join(homeDir, "Desktop"), join(homeDir, "Projects")])],
+        agents: [],
+        pairedAt: new Date().toISOString(),
+      };
+      try {
+        writePrivate(this.configPath(), JSON.stringify(config, null, 2) + "\n");
+      } catch {
+        return { ok: false, error: "Не удалось сохранить конфигурацию хоста" };
+      }
+      this.qrPairing = null;
+      this.deepLink = null;
+      this.lastError = null;
+      this.restartAt = 0;
+      this.restarts = 0;
+      this.lastExitCode = null;
+      this.lastExitAt = null;
+      this.tick();
+      const owner = asRecord(res.data.owner);
+      const ownerName = typeof owner.displayName === "string" ? owner.displayName : undefined;
+      return { ok: true, status: "approved", ownerName };
+    }
+    return { ok: false, error: "Неожиданный ответ Relay при проверке QR-сессии" };
+  }
+
+  cancelQrPairing(): ActionResult {
+    this.qrPairing = null;
+    return { ok: true };
   }
 
   private daemonView(config: HostConfigFile | undefined): DaemonView {

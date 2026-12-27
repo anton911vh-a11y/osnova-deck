@@ -6,7 +6,7 @@ import { discoverZcode, findZcodeRuntimeBuiltin, zcodeEnv } from "../src/zcodeAg
 
 let home: string;
 beforeEach(async () => {
-  home = await mkdtemp(join(tmpdir(), "agentdeck-zcode-test-"));
+  home = await mkdtemp(join(tmpdir(), "osnova-deck-zcode-test-"));
   vi.stubEnv("PATH", "/nonexistent");
 });
 afterEach(async () => {

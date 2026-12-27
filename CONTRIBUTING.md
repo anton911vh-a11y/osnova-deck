@@ -1,14 +1,14 @@
-# Contributing to AgentDeck
+# Contributing to OSnova-deck
 
-AgentDeck welcomes documentation fixes, platform testing, bug reports, and code changes. If this is your first contribution, pick a [good first issue](https://github.com/anton911vh-a11y/agentdeck/labels/good%20first%20issue). Leave a comment if you plan to work on an issue so others can coordinate with you. For larger changes, start with an [issue or discussion](https://github.com/anton911vh-a11y/agentdeck/discussions) to agree on the scope.
+OSnova-deck welcomes documentation fixes, platform testing, bug reports, and code changes. If this is your first contribution, pick a [good first issue](https://github.com/anton911vh-a11y/osnova-deck/labels/good%20first%20issue). Leave a comment if you plan to work on an issue so others can coordinate with you. For larger changes, start with an [issue or discussion](https://github.com/anton911vh-a11y/osnova-deck/discussions) to agree on the scope.
 
 ## Set up a local checkout
 
 Fork the repository on GitHub and clone your fork. Replace `YOUR_USERNAME` with your GitHub username.
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/agentdeck.git
-cd agentdeck
+git clone https://github.com/YOUR_USERNAME/osnova-deck.git
+cd osnova-deck
 git switch -c my-change
 npm ci
 ```
@@ -37,7 +37,7 @@ npm test
 Run `npm run build` if you change a build or packaging path. For a Rust change, run Cargo tests for the affected crate. For example:
 
 ```bash
-cargo test --manifest-path rust/agentdeck-host/Cargo.toml
+cargo test --manifest-path rust/osnova-deck-host/Cargo.toml
 ```
 
 For UI or installer changes, include the platform and the steps you tried. Use the component's build guide for platform-specific prerequisites.
@@ -45,10 +45,10 @@ For UI or installer changes, include the platform and the steps you tried. Use t
 ## Open a pull request
 
 1. Keep the change focused and update the docs if the setup or behavior changes.
-2. Push the branch to your fork and open a pull request targeting the AgentDeck `main` branch.
+2. Push the branch to your fork and open a pull request targeting the OSnova-deck `main` branch.
 3. Explain the problem, what changed, and how you verified it. Link the issue if there is one. Include screenshots for visible changes when they help reviewers.
 4. Check the CI results and respond to review comments in the pull request.
 
-When reporting a bug, include the AgentDeck version, OS, client, coding agent, steps to reproduce, and expected and actual behavior. Remove credentials, pairing codes, and private content before posting logs or screenshots.
+When reporting a bug, include the OSnova-deck version, OS, client, coding agent, steps to reproduce, and expected and actual behavior. Remove credentials, pairing codes, and private content before posting logs or screenshots.
 
-AgentDeck is released under the [MIT License](LICENSE).
+OSnova-deck is released under the [MIT License](LICENSE).

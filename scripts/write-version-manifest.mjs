@@ -7,7 +7,7 @@ const gradle = readFileSync(join(root, "android/app/build.gradle.kts"), "utf8");
 const versionName = /versionName\s*=\s*"([^"]+)"/.exec(gradle)?.[1];
 const versionCode = Number(/versionCode\s*=\s*(\d+)/.exec(gradle)?.[1]);
 if (!versionName || !Number.isFinite(versionCode)) throw new Error("Could not read Android version from build.gradle.kts");
-const apkPath = [join(root, "dist/agentdeck.apk"), join(root, "dist/agentdeck-debug.apk")].find(path => existsSync(path));
+const apkPath = [join(root, "dist/osnova-deck.apk"), join(root, "dist/osnova-deck-debug.apk")].find(path => existsSync(path));
 if (!apkPath) throw new Error("APK not found in dist/ (run scripts/build-apk.sh first)");
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const data = readFileSync(apkPath);
@@ -24,18 +24,18 @@ const manifest = {
   channel: "stable",
   versionCode,
   tag: "v" + versionName,
-  githubRepo: "anton911vh-a11y/agentdeck",
-  apkUrl: "/download/agentdeck.apk",
+  githubRepo: "anton911vh-a11y/osnova-deck",
+  apkUrl: "/download/osnova-deck.apk",
   apkSize: statSync(apkPath).size,
   apkSha256: createHash("sha256").update(data).digest("hex"),
   windowsInstallerUrl: "/download/install-windows.ps1",
-  windowsBundleUrl: "/download/agentdeck-host-windows.zip",
-  windowsBundleSize: fileField("agentdeck-host-windows.zip", "size"),
-  windowsBundleSha256: fileField("agentdeck-host-windows.zip", "sha256"),
+  windowsBundleUrl: "/download/osnova-deck-host-windows.zip",
+  windowsBundleSize: fileField("osnova-deck-host-windows.zip", "size"),
+  windowsBundleSha256: fileField("osnova-deck-host-windows.zip", "sha256"),
   linuxInstallerUrl: "/download/install-linux.sh",
-  linuxBundleUrl: "/download/agentdeck-host-linux.tar.gz",
-  linuxBundleSize: fileField("agentdeck-host-linux.tar.gz", "size"),
-  linuxBundleSha256: fileField("agentdeck-host-linux.tar.gz", "sha256"),
+  linuxBundleUrl: "/download/osnova-deck-host-linux.tar.gz",
+  linuxBundleSize: fileField("osnova-deck-host-linux.tar.gz", "size"),
+  linuxBundleSha256: fileField("osnova-deck-host-linux.tar.gz", "sha256"),
   builtAt: new Date().toISOString(),
 };
 writeFileSync(join(root, "dist/version.json"), JSON.stringify(manifest, null, 2) + "\n");
