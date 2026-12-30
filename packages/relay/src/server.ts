@@ -939,7 +939,7 @@ export async function createRelayServer(options: RelayOptions) {
       stream.pipe(res);
     };
     if (pathname === "/download/osnova-deck.apk" && (method === "GET" || method === "HEAD")) {
-      return serveDownload(options.apkPath, "application/vnd.android.package-archive", "osnova-deck-debug.apk", true);
+      return serveDownload(options.apkPath, "application/vnd.android.package-archive", "osnova-deck.apk", true);
     }
     if (pathname === "/download/install-windows.ps1" && (method === "GET" || method === "HEAD")) {
       return serveDownload(downloadDir ? join(downloadDir, "install-windows.ps1") : undefined, "text/plain; charset=utf-8", "install-windows.ps1");

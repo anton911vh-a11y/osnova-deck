@@ -4,7 +4,7 @@
 
 1. Создайте DNS-запись `A` для `relay.example.com` с публичным IPv4 VPS. Добавляйте `AAAA` только если VPS доступен по IPv6.
 2. Откройте входящие TCP-порты 80 и 443 в firewall VPS и в панели провайдера. Сохраните доступ к SSH. Порт 8787 остаётся во внутренней сети Docker. На компьютере с агентами входящие порты не нужны.
-3. Установите Docker Engine с плагином Compose. В корне репозитория соберите артефакты для `/download/*` (`bash scripts/build-apk.sh` либо отдельно `npm run build && node scripts/build-windows-bundle.mjs` и APK в `dist/osnova-deck-debug.apk`), затем подготовьте настройки и укажите свои домен и email. Docker-образ включает `dist/install-*`, `dist/osnova-deck-host-*`, `dist/version.json` и APK.
+3. Установите Docker Engine с плагином Compose. В корне репозитория соберите артефакты для `/download/*` (`bash scripts/build-apk.sh` либо отдельно `npm run build && node scripts/build-windows-bundle.mjs` и APK в `dist/osnova-deck.apk`), затем подготовьте настройки и укажите свои домен и email. Docker-образ включает `dist/install-*`, `dist/osnova-deck-host-*`, `dist/version.json` и APK.
 
    ```bash
    bash scripts/build-apk.sh

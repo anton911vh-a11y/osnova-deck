@@ -77,7 +77,7 @@ RELAY_URL=https://relay.example.com:8444 EMAIL=admin@example.com PASSWORD=... AG
 
 ## 4. Публичные скачивания
 
-Relay отдаёт публично (без авторизации): `install-windows.ps1`, `osnova-deck-host-windows.zip`, `install-linux.sh`, `osnova-deck-host-linux.tar.gz` и `version.json`. APK `/download/osnova-deck.apk` по умолчанию требует авторизацию (`ALLOW_PUBLIC_APK=false`). Скопируйте артефакты из `dist/` в `/opt/osnova-deck/dist/` и укажите `APK_PATH=/opt/osnova-deck/dist/osnova-deck-debug.apk`, чтобы обновления работали через ваш сервер.
+Relay отдаёт публично (без авторизации): `install-windows.ps1`, `osnova-deck-host-windows.zip`, `install-linux.sh`, `osnova-deck-host-linux.tar.gz` и `version.json`. APK `/download/osnova-deck.apk` по умолчанию требует авторизацию (`ALLOW_PUBLIC_APK=false`). Скопируйте артефакты из `dist/` в `/opt/osnova-deck/dist/` и укажите `APK_PATH=/opt/osnova-deck/dist/osnova-deck.apk`, чтобы обновления работали через ваш сервер.
 
 ## 5. Эксплуатация
 

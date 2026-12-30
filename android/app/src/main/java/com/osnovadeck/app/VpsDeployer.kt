@@ -449,7 +449,7 @@ internal suspend fun deployVps(
         runCatching {
             val apkFile = java.io.File(context.applicationInfo.sourceDir)
             if (apkFile.isFile) {
-                sftpWriteBytes(session, apkFile.readBytes(), "/opt/osnova-deck/dist/osnova-deck-debug.apk", 0b110_100_100)
+                sftpWriteBytes(session, apkFile.readBytes(), "/opt/osnova-deck/dist/osnova-deck.apk", 0b110_100_100)
                 uploadedApk = true
             }
         }
@@ -474,7 +474,7 @@ TRUST_PROXY=true
 TRUSTED_PROXIES=127.0.0.1,::1
 APP_VERSION=$APP_VERSION
 APP_VERSION_CODE=$APP_VERSION_CODE
-APK_PATH=/opt/osnova-deck/dist/osnova-deck-debug.apk
+APK_PATH=/opt/osnova-deck/dist/osnova-deck.apk
 """.trimIndent() + "\n"
         val lockedEnv = envInit.replace("ALLOW_REGISTRATION=first-user", "ALLOW_REGISTRATION=false")
         sshRunChecked(session, "install -d -m 0750 /etc/osnova-deck", "Не удалось создать /etc/osnova-deck")

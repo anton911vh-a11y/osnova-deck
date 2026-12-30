@@ -10,7 +10,7 @@ RUN npm run build --workspace @osnova-deck/relay \
 
 FROM node:24-alpine
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=8787 DATA_DIR=/data \
-    APK_PATH=/app/dist/osnova-deck-debug.apk
+    APK_PATH=/app/dist/osnova-deck.apk
 WORKDIR /app
 RUN mkdir /data && chown node:node /data
 COPY --from=build /app/node_modules/ws/ ./node_modules/ws/
