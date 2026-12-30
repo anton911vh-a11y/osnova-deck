@@ -170,7 +170,7 @@ function normalizeForCompare(pathValue: string, isWin: boolean): string {
 }
 
 const SENSITIVE_PATH_SEGMENTS = new Set([
-  ".ssh", ".gnupg", ".aws", ".osnova-deck", ".dsh", ".kube", ".claude", ".codex", ".docker",
+  ".ssh", ".gnupg", ".aws", ".osnova-deck", ".dsh", ".kube", ".claude", ".codex", ".docker", "keychains",
 ]);
 
 function hasSensitiveSegment(resolvedPath: string): boolean {

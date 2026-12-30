@@ -242,6 +242,30 @@ async function api(path, method = 'GET', body, retried = false) {
   return d;
 }
 
+function safeImageMime(mime) {
+  return typeof mime === 'string' && /^image\\/(?:png|jpe?g|gif|webp|bmp)$/i.test(mime) ? mime : 'image/jpeg';
+}
+
+function isRasterImageMime(mime) {
+  return typeof mime === 'string' && /^image\\/(?:png|jpe?g|gif|webp|bmp)$/i.test(mime);
+}
+
+function rejectPendingRpcs(message) {
+  for (const p of S.pending.values()) {
+    try { p.rej(new Error(message)); } catch {}
+  }
+  S.pending.clear();
+}
+
+let renderTimer = null;
+function scheduleRender(delay = 32) {
+  if (renderTimer) return;
+  renderTimer = setTimeout(() => {
+    renderTimer = null;
+    render();
+  }, delay);
+}
+
 function rpc(method, params = {}) {
   return new Promise((res, rej) => {
     if (!S.ws || S.ws.readyState !== 1) return rej(new Error('Нет соединения с агентом'));
@@ -254,7 +278,7 @@ function rpc(method, params = {}) {
 
 function connectWs() {
   if (S.wsReconnectTimer) { clearTimeout(S.wsReconnectTimer); S.wsReconnectTimer = null; }
-  if (S.ws) { const old = S.ws; S.ws = null; try { old.close(); } catch {} }
+  if (S.ws) { const old = S.ws; S.ws = null; rejectPendingRpcs('Соединение переподключается'); try { old.close(); } catch {} }
   if (!S.hostId || !S.agentId) return render();
   const hostId = S.hostId;
   const agentId = S.agentId;
@@ -279,6 +303,13 @@ function connectWs() {
       if (permRes && Array.isArray(permRes.permissions)) {
         S.approvals = permRes.permissions.map(p => ({ id: p.id, method: 'session/request_permission', params: p.params }));
       }
+      if (S.room && S.room.sessionId && !S.prompting) {
+        const reopenId = S.room.sessionId;
+        const reopened = await rpc('x/chats/open', { chatId: reopenId }).catch(() => null);
+        if (S.ws === ws && reopened && S.room && S.room.sessionId === reopenId) {
+          applyOpenedRoom(reopened);
+        }
+      }
       S.err = '';
     } catch (e) {
       if (S.ws !== ws) return;
@@ -301,16 +332,16 @@ function connectWs() {
         const txt = u.content?.text || '';
         const last = S.items[S.items.length - 1];
         if (last && last.role === role) last.text += txt; else S.items.push({ role, text: txt });
-        render();
+        scheduleRender();
       } else if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
         const idx = S.items.findIndex(x => x.toolId === u.toolCallId);
         const cur = idx >= 0 ? S.items[idx] : { role: 'tool', toolId: u.toolCallId, title: u.title || 'Tool', status: '', detail: '' };
         if (u.title) cur.title = u.title; if (u.status) cur.status = u.status;
         if (idx < 0) S.items.push(cur);
-        render();
+        scheduleRender();
       } else if (u.sessionUpdate === 'quota_update' && u.quota) {
         S.quota = u.quota;
-        render();
+        scheduleRender();
       }
     } else if (m.method === 'session/request_permission') {
       if (!S.approvals.some(x => x.id === m.id)) S.approvals.push(m);
@@ -323,6 +354,7 @@ function connectWs() {
   ws.onclose = ev => {
     if (S.ws !== ws) return;
     S.ws = null;
+    rejectPendingRpcs('Соединение с агентом потеряно');
     render();
     if (ev && ev.code === 1008) return;
     if (S.hostId === hostId && S.agentId === agentId) {
@@ -627,20 +659,83 @@ function answerPerm(idx, optId) {
 }
 
 function attachFiles(files) {
+  const MAX_BYTES = 10 * 1024 * 1024;
   for (const f of files) {
+    if (typeof f.size === 'number' && f.size > MAX_BYTES) {
+      S.err = 'Файл «' + f.name + '» больше 10 МБ';
+      render();
+      continue;
+    }
     const r = new FileReader();
     r.onload = () => {
       const res = String(r.result || '');
       const b64 = res.slice(res.indexOf(',') + 1);
-      S.attachments.push({ name: f.name, mime: f.type || 'application/octet-stream', isImage: (f.type || '').startsWith('image/'), base64: b64 });
+      const mime = f.type || 'application/octet-stream';
+      S.attachments.push({ name: f.name, mime, isImage: isRasterImageMime(mime), base64: b64 });
       render();
     };
     r.readAsDataURL(f);
   }
 }
 
+const PRESERVED_INPUT_IDS = ['msgBox', 'wcCode', 'waMember', 'wrMsg', 'wrTaskTitle', 'wrKbTitle', 'wrKbBody', 'wrName', 'wrPath', 'em', 'pw'];
+
+function captureDomState() {
+  const values = {};
+  for (const id of PRESERVED_INPUT_IDS) {
+    const node = el(id);
+    if (node && typeof node.value === 'string') values[id] = node.value;
+  }
+  const leaderChk = el('wrMsgLeader');
+  const active = document.activeElement;
+  const activeId = active && active.id ? active.id : '';
+  const selStart = active && typeof active.selectionStart === 'number' ? active.selectionStart : null;
+  const selEnd = active && typeof active.selectionEnd === 'number' ? active.selectionEnd : null;
+  const prevMain = el('main');
+  const prevScrollTop = prevMain ? prevMain.scrollTop : 0;
+  const nearBottom = !prevMain || (prevMain.scrollHeight - prevMain.scrollTop - prevMain.clientHeight < 120);
+  return {
+    values,
+    wrMsgLeader: leaderChk ? Boolean(leaderChk.checked) : null,
+    activeId,
+    selStart,
+    selEnd,
+    prevScrollTop,
+    nearBottom,
+  };
+}
+
+function restoreDomState(snap) {
+  for (const [id, val] of Object.entries(snap.values)) {
+    const node = el(id);
+    if (node && typeof node.value === 'string') node.value = val;
+  }
+  if (snap.wrMsgLeader !== null) {
+    const chk = el('wrMsgLeader');
+    if (chk) chk.checked = snap.wrMsgLeader;
+  }
+  const main = el('main');
+  if (main) {
+    if (S.mode === 'chats' && S.room && snap.nearBottom) main.scrollTop = main.scrollHeight;
+    else main.scrollTop = snap.prevScrollTop;
+  }
+  if (snap.activeId) {
+    const target = el(snap.activeId);
+    if (target && typeof target.focus === 'function') {
+      try {
+        target.focus();
+        if (snap.selStart !== null && typeof target.setSelectionRange === 'function') {
+          target.setSelectionRange(snap.selStart, snap.selEnd ?? snap.selStart);
+        }
+      } catch {}
+    }
+  }
+}
+
 function render() {
+  if (renderTimer) { clearTimeout(renderTimer); renderTimer = null; }
   const root = el('app');
+  const snap = captureDomState();
   if (!S.user) {
     const qrCard = S.pendingQr
       ? '<div class="card" style="border-color:var(--accent)"><b>Подключение компьютера по QR-коду</b>'
@@ -652,6 +747,7 @@ function render() {
       + '<div class="card"><h2>OSnova-deck</h2><p class="muted">Войдите, чтобы управлять агентами на Mac и Windows</p>'
       + (S.err ? '<p style="color:var(--err)">' + esc(S.err) + '</p>' : '')
       + '<div style="display:flex;flex-direction:column;gap:8px"><input id="em" type="email" placeholder="Email" /><input id="pw" type="password" placeholder="Пароль" /><button class="btn primary" data-action="login">Войти</button></div></div></div>';
+    restoreDomState(snap);
     return;
   }
   if (S.mode === 'rooms') {
@@ -661,6 +757,7 @@ function render() {
       + '<div class="grow"></div>'
       + '<button class="btn" data-action="logout">Выйти</button></div>'
       + '<div class="main" id="main">' + renderRoomsView() + '</div>';
+    restoreDomState(snap);
     return;
   }
   const host = S.hosts.find(x => x.id === S.hostId);
@@ -738,7 +835,7 @@ function render() {
       if (it.role === 'tool') body += '<div class="tool"><b>' + esc(it.title) + '</b> <span class="muted">' + esc(it.status) + '</span>' + (it.detail ? '<pre>' + esc(it.detail) + '</pre>' : '') + '</div>';
       else {
         const imgsHtml = (it.images && it.images.length)
-          ? '<div class="msg-imgs">' + it.images.map(img => '<img class="msg-img" src="data:' + esc(img.mimeType || 'image/jpeg') + ';base64,' + esc(img.data) + '" alt="' + esc(img.name || 'Фото') + '" />').join('') + '</div>'
+          ? '<div class="msg-imgs">' + it.images.map(img => '<img class="msg-img" src="data:' + esc(safeImageMime(img.mimeType)) + ';base64,' + esc(img.data) + '" alt="' + esc(img.name || 'Фото') + '" />').join('') + '</div>'
           : '';
         const acts = (it.role === 'assistant' && it.text)
           ? '<div class="msg-actions"><button type="button" class="btn" data-action="quote-msg" data-idx="' + idx + '">В контекст</button><button type="button" class="btn" data-action="branch-msg" data-idx="' + idx + '">Форк</button></div>'
@@ -775,15 +872,14 @@ function render() {
         + (modelOpt ? '<select data-change="model-select" data-config-id="' + esc(modelOpt.id) + '">' + modelChoices.map(m => '<option value="' + esc(m.value) + '"' + (m.value === modelOpt.currentValue ? ' selected' : '') + '>' + esc(m.name) + '</option>').join('') + '</select>' : '')
         + '<label class="btn">+ Файл<input type="file" multiple hidden data-change="attach-files" /></label>'
         + S.attachments.map((a, i) => a.isImage
-          ? '<span class="thumb-wrap"><img class="thumb" src="data:' + esc(a.mime || 'image/jpeg') + ';base64,' + esc(a.base64) + '" alt="' + esc(a.name) + '" /><button type="button" class="thumb-x" data-action="remove-att" data-idx="' + i + '">×</button></span>'
+          ? '<span class="thumb-wrap"><img class="thumb" src="data:' + esc(safeImageMime(a.mime)) + ';base64,' + esc(a.base64) + '" alt="' + esc(a.name) + '" /><button type="button" class="thumb-x" data-action="remove-att" data-idx="' + i + '">×</button></span>'
           : '<span class="pill">' + esc(a.name) + ' <button type="button" class="btn inline-x" data-action="remove-att" data-idx="' + i + '">×</button></span>'
         ).join('')
         + '</div><div class="row"><textarea id="msgBox" placeholder="Сообщение…"></textarea>'
         + (S.prompting ? '<button class="btn danger" data-action="stop-prompt">Стоп</button>' : '<button class="btn primary" data-action="send-prompt">↑</button>')
         + '</div></div>'
       : '');
-  const main = el('main');
-  if (main && S.room) main.scrollTop = main.scrollHeight;
+  restoreDomState(snap);
 }
 
 const appRoot = el('app');

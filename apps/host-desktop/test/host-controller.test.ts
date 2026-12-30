@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -130,6 +130,15 @@ it("pairs via host-initiated QR session, generates connect QR codes, and manages
     const disabled = await controller.setMultiUser(false);
     expect(disabled.ok).toBe(true);
     expect(disabled.access?.multiUser).toBe(false);
+
+    // 10. Large log files (>128 KiB) are tail-read cleanly without partial leading lines.
+    await mkdir(join(home, "logs"), { recursive: true });
+    const bigLines = Array.from({ length: 4000 }, (_, i) => `line-${String(i).padStart(5, "0")}-${"x".repeat(48)}`).join("\n") + "\n";
+    await writeFile(join(home, "logs", "host.log"), bigLines);
+    const state = controller.getState();
+    expect(state.logs).toHaveLength(220);
+    expect(state.logs[0]).toMatch(/^line-\d{5}-x+$/);
+    expect(state.logs.at(-1)).toBe(`line-03999-${"x".repeat(48)}`);
   } finally {
     await controller.shutdown();
     await relay.close();

@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
@@ -13,6 +14,7 @@ const SENSITIVE_SEGMENTS: &[&str] = &[
     ".claude",
     ".codex",
     ".docker",
+    "keychains",
 ];
 
 pub fn has_sensitive_segment(path: &Path) -> bool {
@@ -77,10 +79,26 @@ pub fn validate_workspace_roots(raw: &Value) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-pub fn browse_workspaces(allowed_roots: &[String], requested: Option<&str>) -> Result<Value, String> {
+pub fn browse_workspaces(
+    allowed_roots: &[String],
+    requested: Option<&str>,
+    restrict_to_allowed: bool,
+) -> Result<Value, String> {
     let default_root = allowed_roots.first().map(String::as_str).unwrap_or(".");
     let target_raw = requested.filter(|s| !s.trim().is_empty()).unwrap_or(default_root);
-    let target = validate_cwd(target_raw, allowed_roots)?;
+    let target = if restrict_to_allowed {
+        validate_cwd(target_raw, allowed_roots)?
+    } else {
+        let canon = fs::canonicalize(target_raw)
+            .map_err(|_| format!("Working directory does not exist: {target_raw}"))?;
+        if !canon.is_dir() {
+            return Err(format!("Working directory is not a directory: {target_raw}"));
+        }
+        if has_sensitive_segment(&canon) {
+            return Err("Access to sensitive directory is denied".to_string());
+        }
+        canon
+    };
 
     let mut entries = Vec::new();
     let rd = fs::read_dir(&target).map_err(|e| format!("Failed to read directory: {e}"))?;
@@ -94,7 +112,7 @@ pub fn browse_workspaces(allowed_roots: &[String], requested: Option<&str>) -> R
             continue;
         }
         let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') {
+        if name.starts_with('.') || name == "node_modules" {
             continue;
         }
         if has_sensitive_segment(&path) {
@@ -113,18 +131,23 @@ pub fn browse_workspaces(allowed_roots: &[String], requested: Option<&str>) -> R
             .to_lowercase()
             .cmp(&b.get("name").and_then(Value::as_str).unwrap_or("").to_lowercase())
     });
+    entries.truncate(200);
 
-    let parent = target.parent().and_then(|p| {
-        let ok = allowed_roots.iter().any(|root| {
-            fs::canonicalize(Path::new(root))
-                .map(|r| p.starts_with(r))
-                .unwrap_or(false)
-        });
-        if ok {
-            Some(p.to_string_lossy().to_string())
-        } else {
-            None
+    let parent = target.parent().filter(|p| *p != target).and_then(|p| {
+        if has_sensitive_segment(p) {
+            return None;
         }
+        if restrict_to_allowed {
+            let ok = allowed_roots.iter().any(|root| {
+                fs::canonicalize(Path::new(root))
+                    .map(|r| p.starts_with(r))
+                    .unwrap_or(false)
+            });
+            if !ok {
+                return None;
+            }
+        }
+        Some(p.to_string_lossy().to_string())
     });
 
     Ok(json!({
@@ -169,14 +192,43 @@ pub fn redact_secrets(input: &str, extra_secrets: &[&str]) -> String {
     result
 }
 
+fn read_tail_text(path: &Path, max_bytes: u64) -> String {
+    let Ok(mut file) = fs::File::open(path) else {
+        return String::new();
+    };
+    let Ok(meta) = file.metadata() else {
+        return String::new();
+    };
+    let size = meta.len();
+    if size == 0 {
+        return String::new();
+    }
+    let len = size.min(max_bytes);
+    let offset = size - len;
+    if file.seek(SeekFrom::Start(offset)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::with_capacity(len as usize);
+    if file.read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    if offset > 0 {
+        if let Some(nl) = text.find('\n') {
+            return text[nl + 1..].to_string();
+        }
+    }
+    text
+}
+
 pub fn read_host_logs(home: &Path, lines: usize, extra_secrets: &[&str]) -> Value {
     let clamped = lines.clamp(1, 2000);
-    let candidate = [home.join("host.log"), home.join("logs").join("host.log")]
+    let candidate = [home.join("logs").join("host.log"), home.join("host.log")]
         .into_iter()
         .find(|p| p.exists())
-        .unwrap_or_else(|| home.join("host.log"));
-    let content = fs::read_to_string(&candidate).unwrap_or_default();
-    let all_lines: Vec<&str> = content.lines().collect();
+        .unwrap_or_else(|| home.join("logs").join("host.log"));
+    let content = read_tail_text(&candidate, 128 * 1024);
+    let all_lines: Vec<&str> = content.lines().filter(|l| !l.is_empty()).collect();
     let start = all_lines.len().saturating_sub(clamped);
     let tail: Vec<String> = all_lines[start..]
         .iter()
@@ -244,8 +296,50 @@ mod tests {
     fn redacts_tokens_and_extra_secrets() {
         let text = "ok line\nAuthorization: Bearer super_secret_token_123\nhostToken=abcdefgh1234";
         let out = redact_secrets(text, &["abcdefgh1234"]);
-        assert!(out.contains("ok line"));
+        assert!( out.contains("ok line") );
         assert!(!out.contains("super_secret_token_123"));
         assert!(!out.contains("abcdefgh1234"));
+    }
+
+    #[test]
+    fn restricts_collaborator_browse_and_tail_reads_large_host_logs() {
+        let tmp = std::env::temp_dir().join(format!("ad_tools_browse_{}", std::process::id()));
+        let allowed = tmp.join("allowed");
+        let child = allowed.join("proj");
+        let outside = tmp.join("outside");
+        let logs_dir = tmp.join("logs");
+        let _ = fs::create_dir_all(&child);
+        let _ = fs::create_dir_all(&outside);
+        let _ = fs::create_dir_all(&logs_dir);
+        let root_str = fs::canonicalize(&allowed).unwrap().to_string_lossy().to_string();
+
+        // Collaborator cannot browse outside allowed_roots and parent at root is null
+        assert!(browse_workspaces(&[root_str.clone()], Some(&outside.to_string_lossy()), true).is_err());
+        let restricted = browse_workspaces(&[root_str.clone()], Some(&root_str), true).unwrap();
+        assert!(restricted["parent"].is_null());
+
+        // Owner can browse tmp above allowed_roots
+        let owner_view = browse_workspaces(&[root_str], Some(&tmp.to_string_lossy()), false).unwrap();
+        let names: Vec<&str> = owner_view["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["name"].as_str())
+            .collect();
+        assert!(names.contains(&"allowed") && names.contains(&"outside"));
+
+        // Large log (>128 KiB) tail-reads cleanly without partial leading line
+        let mut big = String::new();
+        for i in 0..3500 {
+            big.push_str(&format!("log-{i:05}-{}\n", "x".repeat(48)));
+        }
+        fs::write(logs_dir.join("host.log"), big).unwrap();
+        let res = read_host_logs(&tmp, 40, &[]);
+        let lines = res["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 40);
+        assert!(lines[0].as_str().unwrap().starts_with("log-"));
+        assert!(lines[39].as_str().unwrap().starts_with("log-03499-"));
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

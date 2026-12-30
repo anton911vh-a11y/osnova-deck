@@ -52,6 +52,7 @@ test("mime and file helpers", () => {
   expect(mimeForPath("doc.pdf")).toBe("application/pdf");
   expect(mimeForPath("archive.unknown")).toBe("application/octet-stream");
   expect(isImageMime("image/webp")).toBe(true);
+  expect(isImageMime("image/svg+xml")).toBe(false);
   expect(isImageMime("application/pdf")).toBe(false);
   expect(formatBytes(1536)).toBe("1.5 КБ");
   expect(tailText("abcdef", 3)).toBe("def");
@@ -230,6 +231,15 @@ test("RelayClient exposes multi-user host access and QR connect endpoints", asyn
     if (url.endsWith("/v1/hosts/h1/connect-code")) {
       return new Response(JSON.stringify({ hostId: "h1", hostName: "Lab", code: "7K4M-9Q2P", expiresAt: "2026-12-31T00:00:00Z", multiUser: true, connectUrl: "https://relay.example.com:8444/connect?code=7K4M-9Q2P", deepLink: "osnova-deck://connect?relay=https%3A%2F%2Frelay.example.com%3A8444&code=7K4M-9Q2P&host=h1" }), { status: 201 });
     }
+    if (url.endsWith("/v1/hosts/h1/logs?lines=150")) {
+      return new Response(JSON.stringify({ path: "/tmp/host.log", lines: ["l1", "l2"] }), { status: 200 });
+    }
+    if (url.endsWith("/v1/hosts/h_off/rescan")) {
+      return new Response(JSON.stringify({ error: { code: "host-offline", message: "Host is offline" } }), { status: 503 });
+    }
+    if (url.endsWith("/v1/auth/logout")) {
+      return new Response(null, { status: 204 });
+    }
     return new Response("{}", { status: 404 });
   }) as typeof fetch;
 
@@ -247,8 +257,19 @@ test("RelayClient exposes multi-user host access and QR connect endpoints", asyn
     expect(removed.access?.members).toHaveLength(0);
     const qr = await client.createHostConnectCode("h1");
     expect(qr.code).toBe("7K4M-9Q2P");
+    const logs = await client.getHostLogs("h1", 150);
+    expect(logs.lines).toEqual(["l1", "l2"]);
+    await expect(client.rescanAgents("h_off")).rejects.toThrow("Компьютер не в сети");
     expect(calls[0]).toMatchObject({ method: "POST", body: { code: "7K4M-9Q2P", hostId: "h1" } });
     expect(calls[1]).toMatchObject({ method: "POST", body: { code: "ABCD-EFGH", multiUser: true } });
+
+    let terminated = false;
+    const priv = internal as unknown as Record<string, unknown>;
+    priv.streamRoomId = "room_1";
+    priv.roomSocket = { readyState: 1, terminate: () => { terminated = true; } };
+    await client.logout();
+    expect(terminated).toBe(true);
+    expect(priv.streamRoomId).toBeUndefined();
   } finally {
     globalThis.fetch = originalFetch;
   }

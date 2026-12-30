@@ -1,7 +1,16 @@
 package com.osnovadeck.app
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.Request
+import okhttp3.WebSocket
+import okio.ByteString
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -240,5 +249,32 @@ class WireTest {
         assertTrue(sharedHost.multiUser)
         assertEquals("Alice", sharedHost.ownerName)
         assertEquals(1, sharedHost.members.size)
+    }
+
+    @Test fun handlesConcurrentMultiThreadAcpPeerRequestsWithoutRaces() = runBlocking {
+        val inbound = Channel<String>(Channel.UNLIMITED)
+        val fakeWs = object : WebSocket {
+            override fun request(): Request = Request.Builder().url("https://relay.example.com").build()
+            override fun queueSize(): Long = 0L
+            override fun send(text: String): Boolean {
+                val parsed = parseJson(text) ?: return false
+                val id = parsed["id"] ?: return false
+                inbound.trySend("""{"jsonrpc":"2.0","id":$id,"result":{"echo":$id}}""")
+                return true
+            }
+            override fun send(bytes: ByteString): Boolean = false
+            override fun close(code: Int, reason: String?): Boolean = true
+            override fun cancel() { inbound.close() }
+        }
+        val peer = AcpPeer(SocketFeed(fakeWs, inbound)) {}
+        val reader = launch(Dispatchers.Default) { peer.read() }
+        val replies = (1..32).map { index ->
+            async(Dispatchers.Default) {
+                peer.request("x/ping", fields("seq" to index.toString()))
+            }
+        }.awaitAll()
+        assertEquals(32, replies.mapNotNull { it.num("echo") }.toSet().size)
+        peer.close()
+        reader.join()
     }
 }

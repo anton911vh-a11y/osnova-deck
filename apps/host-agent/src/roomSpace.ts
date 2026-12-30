@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { basename, join, resolve, sep } from "node:path";
 import type { AgentInfo, RoomEvent, RoomKnowledgeDocument, RoomKnowledgeEntry, RoomMessage } from "@osnova-deck/protocol";
 import { HostError, record, string, optionalString } from "./util.ts";
@@ -593,40 +593,55 @@ export class RoomSpace {
     });
   }
 
-  async listMessages(payload: Record<string, unknown> = {}): Promise<RoomMessage[]> {
-    const limit = clampLimit(payload.limit, 100, 200);
+  private async readTailLines(file: string, maxBytes = 512 * 1024): Promise<string[]> {
+    let fh;
     try {
-      const raw = await readFile(this.messagesPath(), "utf8");
-      const messages = raw.split("\n").filter(line => line.trim()).flatMap(line => {
-        try {
-          const parsed = JSON.parse(line) as RoomMessage;
-          return parsed && typeof parsed.id === "string" && typeof parsed.text === "string" ? [parsed] : [];
-        } catch {
-          return [];
-        }
-      });
-      return messages.slice(-limit);
+      fh = await open(file, "r");
+      const { size } = await fh.stat();
+      if (size <= 0) return [];
+      const len = Math.min(size, maxBytes);
+      const offset = size - len;
+      const buf = Buffer.allocUnsafe(len);
+      const { bytesRead } = await fh.read(buf, 0, len, offset);
+      let text = buf.subarray(0, bytesRead).toString("utf8");
+      if (offset > 0) {
+        const nl = text.indexOf("\n");
+        text = nl >= 0 ? text.slice(nl + 1) : "";
+      }
+      return text.split("\n").filter(line => line.trim());
     } catch {
       return [];
+    } finally {
+      await fh?.close().catch(() => {});
     }
+  }
+
+  async listMessages(payload: Record<string, unknown> = {}): Promise<RoomMessage[]> {
+    const limit = clampLimit(payload.limit, 100, 200);
+    const lines = await this.readTailLines(this.messagesPath(), 1024 * 1024);
+    const messages = lines.flatMap(line => {
+      try {
+        const parsed = JSON.parse(line) as RoomMessage;
+        return parsed && typeof parsed.id === "string" && typeof parsed.text === "string" ? [parsed] : [];
+      } catch {
+        return [];
+      }
+    });
+    return messages.slice(-limit);
   }
 
   async listEvents(payload: Record<string, unknown> = {}): Promise<RoomEvent[]> {
     const limit = clampLimit(payload.limit, 100, 300);
-    try {
-      const raw = await readFile(this.path("events", "events.jsonl"), "utf8");
-      const events = raw.split("\n").filter(line => line.trim()).flatMap(line => {
-        try {
-          const parsed = JSON.parse(line) as RoomEvent;
-          return parsed && typeof parsed.type === "string" && typeof parsed.ts === "number" ? [parsed] : [];
-        } catch {
-          return [];
-        }
-      });
-      return events.slice(-limit).reverse();
-    } catch {
-      return [];
-    }
+    const lines = await this.readTailLines(this.path("events", "events.jsonl"), 512 * 1024);
+    const events = lines.flatMap(line => {
+      try {
+        const parsed = JSON.parse(line) as RoomEvent;
+        return parsed && typeof parsed.type === "string" && typeof parsed.ts === "number" ? [parsed] : [];
+      } catch {
+        return [];
+      }
+    });
+    return events.slice(-limit).reverse();
   }
 
   async dispatch(cmd: string, payload: Record<string, unknown>): Promise<unknown> {

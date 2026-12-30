@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
 import { accessSync, constants } from "node:fs";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { open, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, win32 } from "node:path";
 import { promisify } from "node:util";
 import type { GitSummaryResult, HostLogsResult, WorkspaceBrowseEntry, WorkspaceBrowseResult } from "@osnova-deck/protocol";
-import { HostError, isSensitivePath, validateCwd } from "./util.ts";
+import { HostError, isSensitivePath, isWithinRoot, validateCwd } from "./util.ts";
 
 const runExecFile = promisify(execFile);
 
@@ -50,23 +50,38 @@ export async function validateWorkspaceRoots(paths: unknown): Promise<string[]> 
   return resolved;
 }
 
-export async function browseWorkspaces(allowedRoots: string[], requestedPath?: string): Promise<WorkspaceBrowseResult> {
-  const drives = detectWindowsDrives();
+export async function browseWorkspaces(
+  allowedRoots: string[],
+  requestedPath?: string,
+  restrictToAllowed = false,
+): Promise<WorkspaceBrowseResult> {
+  const drives = restrictToAllowed ? [] : detectWindowsDrives();
   const base = requestedPath?.trim() || allowedRoots[0] || homedir();
   if (!isAbsolute(base)) throw new HostError("bad-request", "Path must be absolute");
   let canonical: string;
-  try {
-    canonical = await realpath(base);
-    if (!(await stat(canonical)).isDirectory()) throw new Error();
-  } catch {
-    throw new HostError("bad-request", "Directory does not exist");
-  }
-  if (isSensitivePath(canonical)) {
-    throw new HostError("forbidden", "Directory access is restricted");
+  if (restrictToAllowed) {
+    canonical = await validateCwd(base, allowedRoots);
+  } else {
+    try {
+      canonical = await realpath(base);
+      if (!(await stat(canonical)).isDirectory()) throw new Error();
+    } catch {
+      throw new HostError("bad-request", "Directory does not exist");
+    }
+    if (isSensitivePath(canonical)) {
+      throw new HostError("forbidden", "Directory access is restricted");
+    }
   }
 
   const parentRaw = process.platform === "win32" ? win32.dirname(canonical) : dirname(canonical);
-  const parent = parentRaw && parentRaw !== canonical ? parentRaw : null;
+  let parent = parentRaw && parentRaw !== canonical ? parentRaw : null;
+  if (parent && restrictToAllowed) {
+    const canonicalRoots = (await Promise.all(allowedRoots.map(root => realpath(root).catch(() => undefined))))
+      .filter((root): root is string => Boolean(root));
+    if (!canonicalRoots.some(root => isWithinRoot(parent!, root)) || isSensitivePath(parent)) {
+      parent = null;
+    }
+  }
 
   const dirents = await readdir(canonical, { withFileTypes: true }).catch(() => {
     throw new HostError("forbidden", "Cannot read directory");
@@ -88,16 +103,29 @@ export async function browseWorkspaces(allowedRoots: string[], requestedPath?: s
 
 export async function readHostLogs(home: string, maxLines = 200): Promise<HostLogsResult> {
   const path = join(home, "logs", "host.log");
-  const limit = Math.max(10, Math.min(1000, Math.trunc(maxLines)));
+  const limit = Number.isFinite(maxLines) ? Math.max(10, Math.min(1000, Math.trunc(maxLines))) : 200;
+  const MAX_TAIL_BYTES = 128 * 1024;
+  let fh;
   try {
-    const buf = await readFile(path);
-    const slice = buf.length > 128 * 1024 ? buf.subarray(buf.length - 128 * 1024) : buf;
-    const text = slice.toString("utf8");
+    fh = await open(path, "r");
+    const { size } = await fh.stat();
+    if (size <= 0) return { path, lines: [] };
+    const len = Math.min(size, MAX_TAIL_BYTES);
+    const offset = size - len;
+    const buf = Buffer.allocUnsafe(len);
+    const { bytesRead } = await fh.read(buf, 0, len, offset);
+    let text = buf.subarray(0, bytesRead).toString("utf8");
+    if (offset > 0) {
+      const nl = text.indexOf("\n");
+      text = nl >= 0 ? text.slice(nl + 1) : text;
+    }
     const lines = text.split(/\r?\n/).filter(Boolean);
     return { path, lines: lines.slice(-limit) };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { path, lines: [] };
     throw new HostError("internal", "Could not read host logs");
+  } finally {
+    await fh?.close().catch(() => {});
   }
 }
 

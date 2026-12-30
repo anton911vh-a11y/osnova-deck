@@ -237,12 +237,12 @@ export function enrichQuotaWithWarnings(
   };
 }
 
-type PrefAgentKey = "dsh" | "codex" | "claude" | "antigravity" | "opencode" | "multitool";
+type PrefAgentKey = "dsh" | "codex" | "claude" | "antigravity" | "opencode" | "multitool" | "zcode";
 
 function asPrefAgentKey(agentId: string): PrefAgentKey | undefined {
   if (
     agentId === "dsh" || agentId === "codex" || agentId === "claude"
-    || agentId === "antigravity" || agentId === "opencode" || agentId === "multitool"
+    || agentId === "antigravity" || agentId === "opencode" || agentId === "multitool" || agentId === "zcode"
   ) {
     return agentId;
   }

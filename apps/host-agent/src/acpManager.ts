@@ -184,12 +184,16 @@ export class AcpManager {
               await hub.request("session/set_config_option", { sessionId, configId: "model", value: model }).catch(() => {});
             }
             if (run.cancelled) throw new HostError("cancelled", "Задача отменена");
-            const result = asRecord(await hub.request("session/prompt", { sessionId, prompt: [{ type: "text", text: prompt }] }));
-            const stopReason = asText(result.stopReason);
-            const status = run.cancelled || stopReason === "cancelled"
-              ? "cancelled"
-              : stopReason === "error" ? "error" : "done";
-            emit("task.status", { taskId, status, exitCode: status === "done" ? 0 : 1 });
+            try {
+              const result = asRecord(await hub.request("session/prompt", { sessionId, prompt: [{ type: "text", text: prompt }] }));
+              const stopReason = asText(result.stopReason);
+              const status = run.cancelled || stopReason === "cancelled"
+                ? "cancelled"
+                : stopReason === "error" ? "error" : "done";
+              emit("task.status", { taskId, status, exitCode: status === "done" ? 0 : 1 });
+            } finally {
+              await hub.closeSession?.(sessionId).catch(() => {});
+            }
           }
         } catch (error) {
           const cancelled = run.cancelled || (error instanceof HostError && error.code === "cancelled");
@@ -199,6 +203,9 @@ export class AcpManager {
           }
           emit("task.status", { taskId, status: cancelled ? "cancelled" : "error", exitCode: cancelled ? null : 1 });
         } finally {
+          if (run.sessionId) {
+            this.streamedText.delete(this.sessionKey(agent.info.id, run.sessionId));
+          }
           this.activeTasks.delete(taskId);
         }
       })();
@@ -686,11 +693,19 @@ export class AcpManager {
     this.providers.delete(id);
     const backend = this.backends.get(id);
     if (backend) {
-      for (const binding of this.channels.values()) {
-        if (binding.backend === backend) binding.channel?.closed();
+      for (const [channelId, binding] of [...this.channels.entries()]) {
+        if (binding.backend === backend) {
+          binding.channel?.closed();
+          this.channels.delete(channelId);
+        }
       }
       await backend.stop();
       if (this.backends.get(id) === backend) this.backends.delete(id);
+    }
+    for (const [channelId, binding] of [...this.channels.entries()]) {
+      if (binding.agentId === id && !binding.ready) {
+        this.channels.delete(channelId);
+      }
     }
     const hub = this.hubs.get(id);
     if (!hub) return;

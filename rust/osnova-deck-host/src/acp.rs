@@ -11,6 +11,7 @@ use crate::config::HostConfig;
 use crate::protocol::now_iso_utc_approx;
 use crate::proxy::OutTx;
 use crate::registry::merge_agents;
+use crate::tools::validate_cwd;
 
 static NEXT_RPC_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -54,6 +55,7 @@ impl AgentHub {
 /// Multi-client JSON-RPC 2.0 ACP hub over stdio child processes.
 pub struct AcpManager {
     out: OutTx,
+    spawn_lock: tokio::sync::Mutex<()>,
     hubs: Arc<Mutex<HashMap<String, AgentHub>>>,
     channel_agent: Arc<Mutex<HashMap<String, String>>>,
 }
@@ -62,6 +64,7 @@ impl AcpManager {
     pub fn new(out: OutTx) -> Self {
         Self {
             out,
+            spawn_lock: tokio::sync::Mutex::new(()),
             hubs: Arc::new(Mutex::new(HashMap::new())),
             channel_agent: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -75,39 +78,56 @@ impl AcpManager {
 
         let has_hub = self.hubs.lock().unwrap().contains_key(agent_id);
         if !has_hub {
-            let agents = merge_agents(cfg).await;
-            let Some(agent) = agents.into_iter().find(|a| a.id == agent_id) else {
-                send_json(&self.out, json!({
-                    "type": "acp.error",
-                    "channelId": channel_id,
-                    "error": { "code": "not-found", "message": format!("Agent '{agent_id}' not found") }
-                }));
-                return;
-            };
-            if !agent.capabilities.acp {
-                send_json(&self.out, json!({
-                    "type": "acp.error",
-                    "channelId": channel_id,
-                    "error": { "code": "bad-request", "message": format!("Agent '{agent_id}' does not support ACP") }
-                }));
-                return;
-            }
-            let Some(cmd) = agent.command else {
-                send_json(&self.out, json!({
-                    "type": "acp.error",
-                    "channelId": channel_id,
-                    "error": { "code": "agent-error", "message": "Agent command is missing" }
-                }));
-                return;
-            };
-            let args = agent.args.unwrap_or_default();
-            if let Err(err) = self.spawn_hub(agent_id, &cmd, &args) {
-                send_json(&self.out, json!({
-                    "type": "acp.error",
-                    "channelId": channel_id,
-                    "error": { "code": "agent-error", "message": err }
-                }));
-                return;
+            let _guard = self.spawn_lock.lock().await;
+            if !self.hubs.lock().unwrap().contains_key(agent_id) {
+                let agents = merge_agents(cfg).await;
+                let Some(agent) = agents.into_iter().find(|a| a.id == agent_id) else {
+                    send_json(&self.out, json!({
+                        "type": "acp.error",
+                        "channelId": channel_id,
+                        "error": { "code": "not-found", "message": format!("Agent '{agent_id}' not found") }
+                    }));
+                    return;
+                };
+                if !agent.capabilities.acp {
+                    send_json(&self.out, json!({
+                        "type": "acp.error",
+                        "channelId": channel_id,
+                        "error": { "code": "bad-request", "message": format!("Agent '{agent_id}' does not support ACP") }
+                    }));
+                    return;
+                }
+                let Some(cmd) = agent.command else {
+                    send_json(&self.out, json!({
+                        "type": "acp.error",
+                        "channelId": channel_id,
+                        "error": { "code": "agent-error", "message": "Agent command is missing" }
+                    }));
+                    return;
+                };
+                let validated_cwd = match agent.cwd.as_deref().filter(|s| !s.trim().is_empty()) {
+                    Some(raw_cwd) => match validate_cwd(raw_cwd, &cfg.allowed_workspaces) {
+                        Ok(path) => Some(path),
+                        Err(err) => {
+                            send_json(&self.out, json!({
+                                "type": "acp.error",
+                                "channelId": channel_id,
+                                "error": { "code": "forbidden", "message": err }
+                            }));
+                            return;
+                        }
+                    },
+                    None => None,
+                };
+                let args = agent.args.unwrap_or_default();
+                if let Err(err) = self.spawn_hub_with_cwd(agent_id, &cmd, &args, validated_cwd.as_deref()) {
+                    send_json(&self.out, json!({
+                        "type": "acp.error",
+                        "channelId": channel_id,
+                        "error": { "code": "agent-error", "message": err }
+                    }));
+                    return;
+                }
             }
         }
 
@@ -121,13 +141,28 @@ impl AcpManager {
         send_json(&self.out, json!({ "type": "acp.ready", "channelId": channel_id }));
     }
 
+    #[cfg(test)]
     pub fn spawn_hub(&self, agent_id: &str, command: &str, args: &[String]) -> Result<(), String> {
-        let mut child = Command::new(command)
-            .args(args)
+        self.spawn_hub_with_cwd(agent_id, command, args, None)
+    }
+
+    pub fn spawn_hub_with_cwd(
+        &self,
+        agent_id: &str,
+        command: &str,
+        args: &[String],
+        cwd: Option<&std::path::Path>,
+    ) -> Result<(), String> {
+        let mut cmd = Command::new(command);
+        cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
+            .kill_on_drop(true);
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed to spawn ACP agent '{command}': {e}"))?;
 
@@ -235,7 +270,7 @@ impl AcpManager {
         Ok(())
     }
 
-    pub fn send_frame(&self, channel_id: &str, data: &str) {
+    pub fn send_frame(&self, channel_id: &str, data: &str, allowed_workspaces: &[String]) {
         let Ok(mut msg) = serde_json::from_str::<Value>(data) else {
             return;
         };
@@ -257,6 +292,28 @@ impl AcpManager {
         let Some(agent_id) = self.channel_agent.lock().unwrap().get(channel_id).cloned() else {
             return;
         };
+        if let Some(method) = msg.get("method").and_then(Value::as_str) {
+            if matches!(method, "session/new" | "session/resume" | "session/load") {
+                let raw_cwd = msg.pointer("/params/cwd").and_then(Value::as_str);
+                let check = match raw_cwd {
+                    Some(cwd) => validate_cwd(cwd, allowed_workspaces),
+                    None => Err("Expected a cwd string".to_string()),
+                };
+                if let Err(err) = check {
+                    if let Some(id) = msg.get("id").cloned() {
+                        let resp = json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32602, "message": err },
+                        });
+                        if let Ok(line) = serde_json::to_string(&resp) {
+                            send_json(&self.out, json!({ "type": "acp.frame", "channelId": channel_id, "data": line }));
+                        }
+                    }
+                    return;
+                }
+            }
+        }
         if let (Some(method), Some(id)) = (msg.get("method").and_then(Value::as_str), msg.get("id").cloned()) {
             let params = msg.get("params").unwrap_or(&Value::Null);
             if method == "x/chats/handoff" {
@@ -346,7 +403,7 @@ mod tests {
         }
 
         // Local x/ping
-        manager.send_frame("c1", r#"{"jsonrpc":"2.0","id":99,"method":"x/ping"}"#);
+        manager.send_frame("c1", r#"{"jsonrpc":"2.0","id":99,"method":"x/ping"}"#, &[]);
         let ping_line = rx.recv().await.unwrap();
         let ping_frame: Value = serde_json::from_str(&ping_line).unwrap();
         assert_eq!(ping_frame["channelId"], "c1");
@@ -355,8 +412,8 @@ mod tests {
         assert_eq!(ping_rpc["result"]["pong"], true);
 
         // Same client id=1 from two distinct channels
-        manager.send_frame("c1", r#"{"jsonrpc":"2.0","id":1,"method":"session/list"}"#);
-        manager.send_frame("c2", r#"{"jsonrpc":"2.0","id":1,"method":"session/list"}"#);
+        manager.send_frame("c1", r#"{"jsonrpc":"2.0","id":1,"method":"session/list"}"#, &[]);
+        manager.send_frame("c2", r#"{"jsonrpc":"2.0","id":1,"method":"session/list"}"#, &[]);
 
         let mut seen = HashSet::new();
         for _ in 0..2 {
@@ -372,6 +429,38 @@ mod tests {
         }
         assert!(seen.contains("c1"));
         assert!(seen.contains("c2"));
+
+        // Rejects session/new when cwd is outside allowed_workspaces
+        let tmp = std::env::temp_dir().join(format!("ad_acp_cwd_{}", std::process::id()));
+        let allowed = tmp.join("allowed");
+        let forbidden = tmp.join("forbidden");
+        let _ = std::fs::create_dir_all(&allowed);
+        let _ = std::fs::create_dir_all(&forbidden);
+        let allowed_str = std::fs::canonicalize(&allowed).unwrap().to_string_lossy().to_string();
+
+        manager.send_frame(
+            "c1",
+            &json!({"jsonrpc":"2.0","id":77,"method":"session/new","params":{"cwd": forbidden.to_string_lossy()}}).to_string(),
+            &[allowed_str.clone()],
+        );
+        let err_raw = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await.unwrap().unwrap();
+        let err_frame: Value = serde_json::from_str(&err_raw).unwrap();
+        let err_rpc: Value = serde_json::from_str(err_frame["data"].as_str().unwrap()).unwrap();
+        assert_eq!(err_rpc["id"], 77);
+        assert_eq!(err_rpc["error"]["code"], -32602);
+
+        // Allows session/new when cwd is inside allowed_workspaces
+        manager.send_frame(
+            "c1",
+            &json!({"jsonrpc":"2.0","id":78,"method":"session/new","params":{"cwd": allowed_str}}).to_string(),
+            &[allowed_str],
+        );
+        let ok_raw = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await.unwrap().unwrap();
+        let ok_frame: Value = serde_json::from_str(&ok_raw).unwrap();
+        let ok_rpc: Value = serde_json::from_str(ok_frame["data"].as_str().unwrap()).unwrap();
+        assert_eq!(ok_rpc["id"], 78);
+        assert!(ok_rpc.get("result").is_some());
+        let _ = std::fs::remove_dir_all(&tmp);
 
         manager.close("c1");
         manager.disconnect();

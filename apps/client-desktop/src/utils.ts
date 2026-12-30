@@ -77,7 +77,7 @@ export function mimeForPath(filename: string): string {
 }
 
 export function isImageMime(mime: string): boolean {
-  return mime.startsWith("image/");
+  return /^image\/(?:png|jpe?g|gif|webp|bmp)$/i.test(mime);
 }
 
 export function formatBytes(value: number): string {

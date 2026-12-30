@@ -62,11 +62,12 @@ export async function discoverAgents(): Promise<Agent[]> {
     const args = candidate.id === "dsh" ? [...dshBaseArgs(command), ...(await dshAcpArgs(command))]
       : resolvedArgs ?? [...candidate.args];
     const supportsChat = candidate.kind === "acp" || candidate.id === "codex" || candidate.id === "claude" || candidate.id === "multitool" || candidate.id === "zcode";
+    const supportsWebUi = candidate.id === "dsh" || candidate.id === "antigravity";
     const agent: Agent = {
       info: {
         id: candidate.id, name: candidate.name, kind: candidate.kind, status: "stopped",
         builtin: true, version, capabilities: {
-          acp: candidate.kind === "acp", webUi: candidate.kind === "acp", remoteControl,
+          acp: candidate.kind === "acp", webUi: supportsWebUi, remoteControl,
           chat: supportsChat || undefined,
           exec: candidate.kind === "exec" && candidate.id !== "multitool" || undefined,
         },
@@ -237,10 +238,14 @@ export class AgentRegistry {
     if (!command && !fromDisk) throw new HostError("bad-request", "Agent executable was not found");
     if (cwd && !fromDisk) await validateCwd(cwd, this.config.allowedWorkspaces);
     const original = builtin ? this.builtins.get(id) : undefined;
-    const env = { ...(builtin && id === "dsh" && command ? dshEnvironment(command) : undefined), ...definition.env };
+    const baseEnv = builtin && command
+      ? (id === "dsh" ? dshEnvironment(command) : id === "zcode" ? (original?.env ?? zcodeEnv(command)) : undefined)
+      : undefined;
+    const env = { ...baseEnv, ...definition.env };
     const version = original && original.command === command
       ? original.info.version
       : command ? versionFrom(await probe(command, ["--version"], env)) : undefined;
+    const supportsChat = kind === "acp" || (builtin && kind === "exec" && (id === "codex" || id === "claude" || id === "multitool" || id === "zcode"));
     return this.withWorkspaces({
       info: {
         id, name, kind, cwd, builtin, version, command: command ?? definition.command, args,
@@ -249,7 +254,7 @@ export class AgentRegistry {
         capabilities: {
           acp: kind === "acp", webUi: builtin && kind === "acp" && (id === "dsh" || id === "antigravity"),
           remoteControl: original?.info.capabilities.remoteControl,
-          chat: (builtin && (kind === "acp" && (id === "dsh" || id === "antigravity" || id === "opencode") || kind === "exec" && (id === "codex" || id === "claude" || id === "multitool"))) || undefined,
+          chat: supportsChat || undefined,
           exec: kind === "exec" && id !== "multitool" || undefined,
         },
       },

@@ -71,10 +71,23 @@ describe("Windows compatibility", () => {
     expect(detectPlatform("linux", "x64", "6.8.0", undefined, "Ubuntu 24.04.1 LTS")).toBe("linux-x64 · Ubuntu 24.04.1 LTS");
   });
 
-  it("rejects control characters and neutralizes cmd.exe metacharacters in prepareSpawn", () => {
+  it("rejects control characters on cmd.exe fallback while allowing multiline args on direct spawns", () => {
     expect(() => prepareSpawn("C:\\bin\\tool.cmd", ["ok\ncalc.exe"], "win32")).toThrow(/Control characters/i);
     expect(() => prepareSpawn("C:\\bin\\tool.cmd", ["ok\rcalc.exe"], "win32")).toThrow(/Control characters/i);
     expect(() => prepareSpawn("C:\\bin\\tool.cmd", ["ok\0calc"], "win32")).toThrow(/Control characters/i);
+    expect(() => prepareSpawn("/usr/bin/codex", ["bad\0arg"], "linux")).toThrow(/Control characters/i);
+    expect(() => prepareSpawn("/usr/bin/bad\ncmd", ["--version"], "linux")).toThrow(/Control characters/i);
+
+    // Direct non-shell spawns (POSIX, Windows .exe, unwrapped npm .cmd shims) preserve multiline prompts.
+    expect(prepareSpawn("/usr/bin/codex", ["exec", "line1\nline2"], "darwin")).toEqual({
+      command: "/usr/bin/codex",
+      args: ["exec", "line1\nline2"],
+    });
+    expect(prepareSpawn("C:\\bin\\codex.exe", ["exec", "line1\r\nline2"], "win32")).toEqual({
+      command: "C:\\bin\\codex.exe",
+      args: ["exec", "line1\r\nline2"],
+    });
+
     const spec = prepareSpawn("C:\\bin\\tool.cmd", ['%PATH% & "evil" | calc'], "win32");
     expect(spec.windowsVerbatimArguments).toBe(true);
     const cmdLine = spec.args[3];

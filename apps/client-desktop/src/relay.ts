@@ -56,8 +56,8 @@ function friendlyHttpMessage(status: number, raw: string, code?: string): string
   if (status === 404) return raw || "Не найдено";
   if (status === 409) return raw || "Аккаунт с таким email уже существует";
   if (status === 429) return "Слишком много попыток. Попробуйте позже";
+  if (code === "host-offline" || code === "offline") return "Компьютер не в сети";
   if (status >= 500) return raw || "Ошибка Relay-сервера";
-  if (code === "offline") return "Компьютер не в сети";
   return raw || `Ошибка HTTP ${status}`;
 }
 
@@ -370,6 +370,7 @@ export class RelayClient {
     const origin = this.origin;
     this.disconnectAcp();
     this.stopTaskStream();
+    this.disconnectRoomStream();
     if (origin) this.store.clearSession(origin);
     this.accessToken = "";
     this.refreshToken = "";
@@ -497,7 +498,8 @@ export class RelayClient {
   }
 
   async getHostLogs(hostId: string, lines = 300): Promise<HostLogs> {
-    const data = await this.request("GET", `/v1/hosts/${encodeURIComponent(hostId)}/logs`);
+    const safeLines = Number.isFinite(lines) ? Math.max(10, Math.min(1000, Math.trunc(lines))) : 300;
+    const data = await this.request("GET", `/v1/hosts/${encodeURIComponent(hostId)}/logs?lines=${encodeURIComponent(String(safeLines))}`);
     return {
       path: typeof data.path === "string" ? data.path : "",
       lines: Array.isArray(data.lines) ? data.lines.filter((line): line is string => typeof line === "string") : [],

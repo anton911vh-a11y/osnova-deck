@@ -183,9 +183,9 @@ async function pickFiles(): Promise<AttachedFile[]> {
   let total = 0;
   for (const filePath of result.filePaths) {
     const stats = await stat(filePath);
-    if (stats.size > 20 * 1024 * 1024) throw new Error(`Файл ${basename(filePath)} больше 20 МБ`);
+    if (stats.size > 10 * 1024 * 1024) throw new Error(`Файл ${basename(filePath)} больше 10 МБ`);
     total += stats.size;
-    if (total > 60 * 1024 * 1024) throw new Error("Суммарный размер вложений больше 60 МБ");
+    if (total > 11 * 1024 * 1024) throw new Error("Суммарный размер вложений больше 11 МБ");
     const data = await readFile(filePath);
     const mime = mimeForPath(filePath);
     files.push({
@@ -582,6 +582,7 @@ if (!gotLock) {
     try {
       client?.disconnectAcp();
       client?.stopTaskStream();
+      client?.disconnectRoomStream();
     } catch {
       // Ignore cleanup errors during shutdown.
     }

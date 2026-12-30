@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { zstdCompressSync } from "node:zlib";
+import * as zlib from "node:zlib";
 import { decompress } from "fzstd";
 import { isPermissionMode, type AcpHub } from "@osnova-deck/acp-bridge";
 import type {
@@ -1035,7 +1035,9 @@ export class DshChats implements ChatProvider {
       if (headerIdx < 0) throw new Error("Missing DSH session header");
       const header = asRecord(JSON.parse(lines[headerIdx]));
       lines[headerIdx] = JSON.stringify({ ...header, id: forkId });
-      const clonedBytes = zstdCompressSync(Buffer.from(lines.join("\n"), "utf8"));
+      const zstdCompress = (zlib as { zstdCompressSync?: (buf: Uint8Array) => Buffer }).zstdCompressSync;
+      if (!zstdCompress) throw new Error("zstdCompressSync is unavailable in this Node.js runtime");
+      const clonedBytes = zstdCompress(Buffer.from(lines.join("\n"), "utf8"));
       clonedDir = join(workspaceDir, forkId);
       await mkdir(clonedDir, { recursive: true, mode: 0o700 });
       await writeFile(join(clonedDir, "session.v4.jsonl.zstd"), clonedBytes, { mode: 0o600 });

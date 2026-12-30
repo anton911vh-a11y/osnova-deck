@@ -94,7 +94,18 @@ export class ExecManager {
 
     let child: ReturnType<typeof spawn>;
     try {
-      const prepared = prepareSpawn(agent.command, args);
+      let prepared;
+      try {
+        prepared = prepareSpawn(agent.command, args);
+      } catch (err) {
+        if (err instanceof Error && /Control characters/i.test(err.message) && fromArgs) {
+          const singleLinePrompt = prompt.replace(/[\r\n]+/g, " ");
+          const safeArgs = baseArgs.map(arg => arg.replaceAll("{prompt}", () => singleLinePrompt));
+          prepared = prepareSpawn(agent.command, safeArgs);
+        } else {
+          throw err;
+        }
+      }
       child = spawn(prepared.command, prepared.args, {
         cwd, env: { ...process.env, ...agent.env }, detached, shell: false, stdio: "pipe",
         windowsHide: true, windowsVerbatimArguments: prepared.windowsVerbatimArguments,

@@ -1,5 +1,7 @@
 package com.osnovadeck.app
 
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
@@ -9,12 +11,12 @@ internal class RpcFailure(val rpcCode: Long?, message: String?) : RelayError(
 )
 
 internal class AcpPeer(private val socket: SocketFeed, private val receive: (Rpc.Call) -> Unit) {
-    private var id = 0L
-    private val waiting = mutableMapOf<JsonPrimitive, (Rpc.Reply) -> Unit>()
+    private val id = AtomicLong(0L)
+    private val waiting = ConcurrentHashMap<JsonPrimitive, (Rpc.Reply) -> Unit>()
 
     suspend fun request(method: String, params: JsonObject = fields(), timeout: Long = 30_000,
                         onResult: (JsonObject) -> Unit = {}): JsonObject {
-        val number = ++id
+        val number = id.incrementAndGet()
         val key = JsonPrimitive(number)
         val result = CompletableDeferred<JsonObject>()
         waiting[key] = { reply ->

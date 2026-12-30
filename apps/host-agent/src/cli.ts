@@ -115,7 +115,14 @@ async function hostSelfApi(
     throw new HostError("host-offline", "Could not reach the relay server");
   }
   const text = await response.text();
-  const parsed = text ? record(JSON.parse(text)) : {};
+  let parsed: Record<string, unknown> = {};
+  if (text) {
+    try {
+      parsed = record(JSON.parse(text));
+    } catch {
+      parsed = {};
+    }
+  }
   if (!response.ok) {
     const errObj = parsed.error && typeof parsed.error === "object" ? parsed.error as Record<string, unknown> : {};
     const msg = typeof errObj.message === "string" && errObj.message ? errObj.message : `Relay request failed (HTTP ${response.status})`;

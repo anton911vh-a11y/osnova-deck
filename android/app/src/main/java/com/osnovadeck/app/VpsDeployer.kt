@@ -396,7 +396,7 @@ internal suspend fun deployVps(
                 archRaw.contains("x86_64", true) || archRaw.contains("amd64", true) -> "x64"
                 else -> throw RelayError("Неподдерживаемая архитектура сервера для автоустановки Node.js: $archRaw")
             }
-            report(2, "Установка изолированного Node.js v22 в /opt/osnova-deck/node…", "Installing Node v22.14.0 ($nodeArch) into /opt/osnova-deck/node")
+            report(2, "Установка изолированного Node.js v22 в /opt/osnova-deck/node…", "Installing Node v22.16.0 ($nodeArch) into /opt/osnova-deck/node")
             sshRunChecked(
                 session,
                 "if ! command -v curl >/dev/null 2>&1 || ! command -v xz >/dev/null 2>&1; then " +
@@ -404,9 +404,9 @@ internal suspend fun deployVps(
                     "elif command -v dnf >/dev/null 2>&1; then dnf install -y curl xz ca-certificates; " +
                     "elif command -v yum >/dev/null 2>&1; then yum install -y curl xz ca-certificates; fi; fi && " +
                     "mkdir -p /opt/osnova-deck/node && " +
-                    "curl -fsSL https://nodejs.org/dist/v22.14.0/SHASUMS256.txt -o /tmp/ad-node.sums && " +
-                    "curl -fsSL https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-$nodeArch.tar.xz -o /tmp/ad-node.tar.xz && " +
-                    "expected=\$(grep \"  node-v22.14.0-linux-$nodeArch.tar.xz\$\" /tmp/ad-node.sums | awk '{print \$1}') && " +
+                    "curl -fsSL https://nodejs.org/dist/v22.16.0/SHASUMS256.txt -o /tmp/ad-node.sums && " +
+                    "curl -fsSL https://nodejs.org/dist/v22.16.0/node-v22.16.0-linux-$nodeArch.tar.xz -o /tmp/ad-node.tar.xz && " +
+                    "expected=\$(grep \"  node-v22.16.0-linux-$nodeArch.tar.xz\$\" /tmp/ad-node.sums | awk '{print \$1}') && " +
                     "[ -n \"\$expected\" ] && echo \"\$expected  /tmp/ad-node.tar.xz\" | sha256sum -c - && " +
                     "tar -xJf /tmp/ad-node.tar.xz --strip-components=1 -C /opt/osnova-deck/node && " +
                     "rm -f /tmp/ad-node.tar.xz /tmp/ad-node.sums && chmod -R a+rX /opt/osnova-deck/node && " +

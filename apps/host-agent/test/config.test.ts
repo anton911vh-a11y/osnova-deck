@@ -3,6 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderTerminalQr } from "../src/cli.ts";
+import { AgentRegistry } from "../src/agentRegistry.ts";
+import { browseWorkspaces, readHostLogs } from "../src/hostTools.ts";
+import { createLogger } from "../src/logger.ts";
 import { osnovaDeckHome, configPath, defaultWorkspaces, loadAgentPrefs, loadConfig, removeConfig, saveConfig } from "../src/config.ts";
 import { validateCwd } from "../src/util.ts";
 import { serviceContents } from "../src/service.ts";
@@ -92,5 +95,71 @@ describe("cwd validation", () => {
     expect(lines[lines.length - 1]).toMatch(/^█+$/);
     const width = lines[0].length;
     expect(lines.every(line => line.length === width)).toBe(true);
+  });
+
+  it("preserves zcode chat capability and custom acp chat capability when reloading customized agents from config.json", async () => {
+    const fakeBin = join(home, "fake-agent-bin");
+    writeFileSync(fakeBin, "#!/bin/sh\necho 1.2.3\n", { mode: 0o700 });
+    const cfg = {
+      hostId: "h_reg",
+      hostToken: "secret",
+      hostName: "RegTest",
+      version: "0.0.43",
+      relayUrl: "https://relay.example",
+      pairedAt: "2026-01-01T00:00:00.000Z",
+      allowedWorkspaces: [home],
+      agents: [
+        { id: "zcode", name: "ZCode", kind: "exec" as const, command: fakeBin, args: [], builtin: true, enabled: true },
+        { id: "opencode", name: "OpenCode", kind: "acp" as const, command: fakeBin, args: ["acp"], builtin: true, enabled: true },
+        { id: "my-acp", name: "My ACP", kind: "acp" as const, command: fakeBin, args: [], builtin: false, enabled: true },
+      ],
+    };
+    saveConfig(cfg, home);
+    const registry = new AgentRegistry(cfg, home, () => {});
+    await registry.initialize();
+    const list = registry.list();
+    const zcode = list.find(a => a.id === "zcode");
+    expect(zcode?.capabilities.chat).toBe(true);
+    expect(zcode?.capabilities.exec).toBe(true);
+    const opencode = list.find(a => a.id === "opencode");
+    expect(opencode?.capabilities.acp).toBe(true);
+    expect(opencode?.capabilities.chat).toBe(true);
+    expect(opencode?.capabilities.webUi).toBe(false);
+    const customAcp = list.find(a => a.id === "my-acp");
+    expect(customAcp?.capabilities.acp).toBe(true);
+    expect(customAcp?.capabilities.chat).toBe(true);
+    expect(customAcp?.capabilities.webUi).toBe(false);
+  });
+
+  it("restricts collaborator workspace browsing, tail-reads large host logs cleanly, and logs metadata with secret redaction", async () => {
+    const allowedRoot = join(home, "allowed");
+    const subDir = join(allowedRoot, "project-a");
+    const outsideDir = join(home, "outside-secret");
+    mkdirSync(subDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+
+    // Collaborator (restrictToAllowed = true) cannot escape allowedRoot
+    await expect(browseWorkspaces([allowedRoot], outsideDir, true)).rejects.toThrow();
+    const restrictedAtRoot = await browseWorkspaces([allowedRoot], allowedRoot, true);
+    expect(restrictedAtRoot.parent).toBeNull();
+    expect(restrictedAtRoot.entries.map(e => e.name)).toEqual(["project-a"]);
+
+    // Owner (restrictToAllowed = false) can browse parent/outside directories
+    const ownerBrowse = await browseWorkspaces([allowedRoot], home, false);
+    expect(ownerBrowse.entries.map(e => e.name)).toEqual(["allowed", "outside-secret"]);
+
+    // Logger records meta details and redacts secrets; readHostLogs tail-reads >128 KiB without partial leading line
+    const logger = createLogger(home, ["TOP_SECRET_TOK"]);
+    logger.warn("Connection warning", new Error("failed with TOP_SECRET_TOK"));
+    const initialLogs = await readHostLogs(home, Number.NaN);
+    expect(initialLogs.lines.at(-1)).toContain("Connection warning (failed with [redacted])");
+    expect(initialLogs.lines.at(-1)).not.toContain("TOP_SECRET_TOK");
+
+    const huge = Array.from({ length: 3500 }, (_, i) => `entry-${String(i).padStart(5, "0")}-${"z".repeat(48)}`).join("\n") + "\n";
+    writeFileSync(join(home, "logs", "host.log"), huge);
+    const tailed = await readHostLogs(home, 50);
+    expect(tailed.lines).toHaveLength(50);
+    expect(tailed.lines[0]).toMatch(/^entry-\d{5}-z+$/);
+    expect(tailed.lines.at(-1)).toBe(`entry-03499-${"z".repeat(48)}`);
   });
 });

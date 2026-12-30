@@ -11,11 +11,20 @@ function pathComponent(id: string): string {
 
 export class Transcripts {
   private readonly directory?: string;
+  private directoryReady?: Promise<void>;
   private readonly jobs = new Map<string, Promise<void>>();
   private readonly sequences = new Map<string, number>();
 
   constructor(directory: string | null | undefined, agentId: string) {
     if (directory != null) this.directory = join(directory, pathComponent(agentId));
+  }
+
+  private ensureDirectory(directory: string): Promise<void> {
+    this.directoryReady ??= mkdir(directory, { recursive: true, mode: 0o700 }).then(() => undefined, (error) => {
+      this.directoryReady = undefined;
+      throw error;
+    });
+    return this.directoryReady;
   }
 
   private path(sessionId: string): string {
@@ -64,10 +73,11 @@ export class Transcripts {
 
       const entry: TranscriptEntry = { seq: lastSeq + 1, at, kind, payload };
       try {
-        await mkdir(directory, { recursive: true, mode: 0o700 });
+        await this.ensureDirectory(directory);
         await appendFile(this.path(sessionId), (needsNewline ? "\n" : "") + JSON.stringify(entry) + "\n", { mode: 0o600 });
         this.sequences.set(sessionId, entry.seq);
       } catch (error) {
+        this.directoryReady = undefined;
         this.sequences.delete(sessionId);
         throw error;
       }

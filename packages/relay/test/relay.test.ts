@@ -1683,4 +1683,155 @@ describe("relay API and tunnel", () => {
     expect((await env.api(`/v1/pairing/host-sessions/${started.sessionId}/poll`, "POST", { pollSecret: started.pollSecret })).status).toBe(404);
   });
 
+  it("closes revoked room stream WebSockets on kick/leave/delete, prunes deleted hosts from rooms, forwards log line count, and preserves admin password whitespace", async () => {
+    const notifyCalls: Array<{ title: string; kind: string }> = [];
+    const notifier = {
+      notify: (ev: { title: string; kind: string }) => notifyCalls.push(ev),
+    } as unknown as Notifier;
+    const env = await setup({ notifier });
+    const admin = await env.register();
+    const adminHost = await env.pair(admin.accessToken);
+    const extraHost = await env.pair(admin.accessToken);
+
+    // Non-string password rejected; whitespace-padded password preserved verbatim.
+    expect((await env.api("/v1/admin/users", "POST", { email: "badpw@example.com", password: 12345678 }, admin.accessToken)).status).toBe(400);
+    const createdRes = await env.api("/v1/admin/users", "POST", {
+      email: "spaced@example.com",
+      displayName: "Spaced",
+      password: "  secret123  ",
+    }, admin.accessToken);
+    expect(createdRes.status).toBe(201);
+    const createdUser = await body<{ user: { id: string; email: string }; password: string }>(createdRes);
+    expect(createdUser.password).toBe("  secret123  ");
+    expect((await env.api("/v1/auth/login", "POST", { email: "spaced@example.com", password: "secret123" })).status).toBe(401);
+    const spacedLogin = await body<AuthResponse>(
+      await env.api("/v1/auth/login", "POST", { email: "spaced@example.com", password: "  secret123  " }),
+    );
+
+    const peerRes = await env.api("/v1/admin/users", "POST", { email: "peer@example.com", displayName: "Peer" }, admin.accessToken);
+    const peerCreated = await body<{ user: { id: string; email: string }; password: string }>(peerRes);
+    const peerLogin = await body<AuthResponse>(
+      await env.api("/v1/auth/login", "POST", { email: "peer@example.com", password: peerCreated.password }),
+    );
+
+    // Create a room on adminHost, invite both users, and enable extraHost in the room team.
+    const room = (await body<{ room: { id: string } }>(
+      await env.api("/v1/rooms", "POST", { name: "SecRoom", projectPath: "/work", hostId: adminHost.hostId }, admin.accessToken),
+    )).room;
+    for (const u of [spacedLogin, peerLogin]) {
+      expect((await env.api(`/v1/rooms/${room.id}/members`, "POST", { userId: u.user.id }, admin.accessToken)).status).toBe(200);
+      expect((await env.api(`/v1/rooms/${room.id}/join`, "POST", {}, u.accessToken)).status).toBe(200);
+    }
+    expect((await env.api(`/v1/rooms/${room.id}/hosts/${extraHost.hostId}/enable`, "POST", {}, admin.accessToken)).status).toBe(200);
+    expect((await env.api(`/v1/rooms/${room.id}/team`, "POST", {
+      mode: "manual",
+      members: [{ kind: "host", hostId: extraHost.hostId }],
+    }, admin.accessToken)).status).toBe(200);
+
+    // Deleting extraHost prunes its consent and team entry from the room.
+    expect((await env.api(`/v1/hosts/${extraHost.hostId}`, "DELETE", undefined, admin.accessToken)).status).toBe(204);
+    const roomAfterHostDel = (await body<{ room: { hostConsents?: Record<string, string>; team: { members?: unknown[] } } }>(
+      await env.api(`/v1/rooms/${room.id}`, "GET", undefined, admin.accessToken),
+    )).room;
+    expect(roomAfterHostDel.hostConsents?.[extraHost.hostId]).toBeUndefined();
+    expect(roomAfterHostDel.team.members ?? []).toHaveLength(0);
+
+    // Open room stream sockets for admin, spacedUser, and peerUser.
+    const openRoomWs = (token: string) => new Promise<{ ws: WebSocket; closed: Promise<number>; events: any[] }>((resolve, reject) => {
+      const ws = new WebSocket(`${env.relay.url.replace("http", "ws")}/v1/rooms/${room.id}/stream`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const events: any[] = [];
+      ws.on("message", raw => events.push(JSON.parse(raw.toString())));
+      const closed = new Promise<number>(res => ws.once("close", code => res(code)));
+      ws.once("open", () => resolve({ ws, closed, events }));
+      ws.once("error", reject);
+    });
+    const wsAdmin = await openRoomWs(admin.accessToken);
+    const wsSpaced = await openRoomWs(spacedLogin.accessToken);
+    const wsPeer = await openRoomWs(peerLogin.accessToken);
+    try {
+      // Kicking spacedUser immediately closes wsSpaced with 1008 while wsAdmin and wsPeer stay open.
+      expect((await env.api(`/v1/rooms/${room.id}/members/${spacedLogin.user.id}`, "DELETE", undefined, admin.accessToken)).status).toBe(204);
+      expect(await wsSpaced.closed).toBe(1008);
+      expect(wsAdmin.ws.readyState).toBe(WebSocket.OPEN);
+      expect(wsPeer.ws.readyState).toBe(WebSocket.OPEN);
+
+      // Self-leaving closes wsPeer with 1008.
+      expect((await env.api(`/v1/rooms/${room.id}/leave`, "POST", {}, peerLogin.accessToken)).status).toBe(204);
+      expect(await wsPeer.closed).toBe(1008);
+      expect(wsAdmin.ws.readyState).toBe(WebSocket.OPEN);
+    } finally {
+      wsAdmin.ws.terminate();
+      wsSpaced.ws.terminate();
+      wsPeer.ws.terminate();
+    }
+
+    // Verify GET /v1/hosts/:id/logs?lines=75 forwards lines and task.finished triggers notifier.
+    let receivedLogLines: unknown;
+    const hostConn = await fakeHost(env, adminHost, (frame, send) => {
+      if (frame.type !== "cmd") return;
+      if (frame.cmd === "host.logs") {
+        receivedLogLines = (frame.payload as Record<string, unknown>)?.lines;
+        send({ type: "cmd.result", id: frame.id, ok: true, payload: { path: "/tmp/host.log", lines: ["a"] } });
+      } else if (frame.cmd === "task.create") {
+        send({ type: "cmd.result", id: frame.id, ok: true, payload: { taskId: "t_fin_1" } });
+      }
+    });
+    const logsRes = await env.api(`/v1/hosts/${adminHost.hostId}/logs?lines=75`, "GET", undefined, admin.accessToken);
+    expect(logsRes.status).toBe(200);
+    expect(receivedLogLines).toBe(75);
+
+    const taskCreateRes = await env.api(`/v1/hosts/${adminHost.hostId}/agents/dsh/tasks`, "POST", { prompt: "ping" }, admin.accessToken);
+    expect(taskCreateRes.status).toBe(201);
+    hostConn.send({ type: "event", topic: "task.finished", payload: { taskId: "t_fin_1", exitCode: 0 } });
+    await vi.waitFor(() => {
+      expect(notifyCalls.some(item => item.kind === "done")).toBe(true);
+    });
+  });
+
+  it("enforces restrictToAllowed on collaborator workspaces/browse and cleans user/host actors from room experts & subordinates", async () => {
+    const env = await setup();
+    const owner = await env.register();
+    const collab = await env.register({ email: "collab-ws@example.com", password: "example password", displayName: "Collab" });
+    const host = await env.pair(owner.accessToken);
+
+    expect((await env.api(`/v1/hosts/${host.hostId}/access/members`, "POST", { userId: collab.user.id }, owner.accessToken)).status).toBe(200);
+
+    const browsePayloads: Array<Record<string, unknown>> = [];
+    await fakeHost(env, host, (frame, send) => {
+      if (frame.type === "cmd" && frame.cmd === "workspaces.browse") {
+        browsePayloads.push((frame.payload ?? {}) as Record<string, unknown>);
+        send({ type: "cmd.result", id: frame.id, ok: true, payload: { path: "/work", parent: null, entries: [], roots: ["/work"] } });
+      }
+    });
+
+    expect((await env.api(`/v1/hosts/${host.hostId}/workspaces/browse`, "POST", { path: "/work" }, owner.accessToken)).status).toBe(200);
+    expect((await env.api(`/v1/hosts/${host.hostId}/workspaces/browse`, "POST", { path: "/work" }, collab.accessToken)).status).toBe(200);
+    expect(browsePayloads[0]?.restrictToAllowed).toBeUndefined();
+    expect(browsePayloads[1]?.restrictToAllowed).toBe(true);
+
+    // Room experts & subordinates with user:<id> and object subordinate { harness, hostId } are pruned cleanly
+    const room = (await body<{ room: { id: string } }>(
+      await env.api("/v1/rooms", "POST", { name: "PruneTeam", projectPath: "/work", hostId: host.hostId }, owner.accessToken),
+    )).room;
+    expect((await env.api(`/v1/rooms/${room.id}/members`, "POST", { userId: collab.user.id }, owner.accessToken)).status).toBe(200);
+    expect((await env.api(`/v1/rooms/${room.id}/join`, "POST", {}, collab.accessToken)).status).toBe(200);
+
+    const collabHost = await env.pair(collab.accessToken);
+    expect((await env.api(`/v1/rooms/${room.id}/hosts/${collabHost.hostId}/enable`, "POST", {}, collab.accessToken)).status).toBe(200);
+    expect((await env.api(`/v1/rooms/${room.id}/team`, "POST", {
+      mode: "manual",
+      experts: { review: `user:${collab.user.id}` },
+      subordinates: [`user:${collab.user.id}`, { harness: "codex", hostId: collabHost.hostId }],
+    }, owner.accessToken)).status).toBe(200);
+
+    expect((await env.api(`/v1/rooms/${room.id}/members/${collab.user.id}`, "DELETE", undefined, owner.accessToken)).status).toBe(204);
+    const updatedRoom = (await body<{ room: { team: { experts?: Record<string, string>; subordinates?: unknown[] } } }>(
+      await env.api(`/v1/rooms/${room.id}`, "GET", undefined, owner.accessToken),
+    )).room;
+    expect(updatedRoom.team.experts?.review).toBeUndefined();
+    expect(updatedRoom.team.subordinates ?? []).toEqual([]);
+  });
+
 });

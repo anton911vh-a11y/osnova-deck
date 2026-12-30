@@ -91,7 +91,7 @@ if [[ "$MAJOR" -lt 22 ]]; then
   elif command -v yum >/dev/null 2>&1; then
     $SUDO yum install -y -q ca-certificates curl tar xz
   fi
-  NODE_VER="v22.14.0"
+  NODE_VER="v22.16.0"
   NODE_TAR="node-${NODE_VER}-linux-${NODE_ARCH}.tar.xz"
   NODE_TMP_DIR="$(mktemp -d /tmp/osnova-deck-node.XXXXXX)"
   echo "Downloading verified Node.js ${NODE_VER} (${NODE_ARCH}) from nodejs.org..."

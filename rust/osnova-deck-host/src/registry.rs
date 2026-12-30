@@ -48,7 +48,7 @@ const BUILTINS: &[BuiltinSpec] = &[
         bins: &["opencode"],
         args: &["acp"],
         acp: true,
-        web_ui: true,
+        web_ui: false,
         chat: true,
         exec: false,
     },
@@ -225,29 +225,56 @@ pub async fn merge_agents(cfg: &HostConfig) -> Vec<AgentInfo> {
             list.retain(|a| a.id != id);
             continue;
         }
-        let kind = raw.get("kind").and_then(Value::as_str).unwrap_or("exec");
-        let name = raw.get("name").and_then(Value::as_str).unwrap_or(id);
-        let command = raw.get("command").and_then(Value::as_str).map(str::to_string);
+        let builtin_spec = BUILTINS.iter().find(|b| b.id == id);
+        let is_builtin = raw.get("builtin").and_then(Value::as_bool).unwrap_or(builtin_spec.is_some());
+        let existing_match = list.iter().find(|a| a.id == id);
+        let kind = raw
+            .get("kind")
+            .and_then(Value::as_str)
+            .or_else(|| builtin_spec.map(|b| b.kind))
+            .unwrap_or("exec");
+        let name = raw
+            .get("name")
+            .and_then(Value::as_str)
+            .or_else(|| builtin_spec.map(|b| b.name))
+            .unwrap_or(id);
+        let command = raw
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| existing_match.and_then(|a| a.command.clone()));
         let args = raw
             .get("args")
             .and_then(Value::as_array)
-            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect());
+            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+            .or_else(|| existing_match.and_then(|a| a.args.clone()));
         let cwd = raw.get("cwd").and_then(Value::as_str).map(str::to_string);
-        let info = AgentInfo {
-            id: id.to_string(),
-            name: name.to_string(),
-            kind: kind.to_string(),
-            status: "stopped".to_string(),
-            builtin: raw.get("builtin").and_then(Value::as_bool).unwrap_or(false),
-            version: None,
-            last_error: None,
-            capabilities: AgentCapabilities {
+        let capabilities = if let Some(spec) = builtin_spec {
+            AgentCapabilities {
+                acp: spec.acp,
+                web_ui: spec.web_ui,
+                remote_control: existing_match.and_then(|a| a.capabilities.remote_control),
+                chat: if spec.chat { Some(true) } else { None },
+                exec: if spec.exec { Some(true) } else { None },
+            }
+        } else {
+            AgentCapabilities {
                 acp: kind == "acp",
                 web_ui: false,
                 remote_control: None,
                 chat: if kind == "acp" { Some(true) } else { None },
                 exec: if kind == "exec" { Some(true) } else { None },
-            },
+            }
+        };
+        let info = AgentInfo {
+            id: id.to_string(),
+            name: name.to_string(),
+            kind: kind.to_string(),
+            status: "stopped".to_string(),
+            builtin: is_builtin,
+            version: existing_match.and_then(|a| a.version.clone()),
+            last_error: None,
+            capabilities,
             cwd,
             allowed_workspaces: Some(cfg.allowed_workspaces.clone()),
             command,
@@ -281,7 +308,12 @@ pub async fn add_agent(home: &Path, cfg: &mut HostConfig, payload: &Value) -> Re
         .filter(|s| !s.is_empty())
         .ok_or(("bad-request", "Missing command".to_string()))?;
     let id = slugify_agent_id(name).map_err(|m| ("bad-request", m))?;
-    if cfg.agents.iter().any(|a| a.get("id").and_then(Value::as_str) == Some(&id)) {
+    if BUILTINS.iter().any(|b| b.id == id)
+        || cfg
+            .agents
+            .iter()
+            .any(|a| a.get("id").and_then(Value::as_str) == Some(&id) && a.get("removed").and_then(Value::as_bool) != Some(true))
+    {
         return Err(("conflict", format!("Agent '{id}' already exists")));
     }
     let resolved_cmd = find_executable(command)
@@ -336,5 +368,46 @@ mod tests {
         assert_eq!(slugify_agent_id("My Custom Agent!").unwrap(), "my-custom-agent");
         assert_eq!(slugify_agent_id("Codex 2").unwrap(), "codex-2");
         assert!(slugify_agent_id("!!!").is_err());
+    }
+
+    #[tokio::test]
+    async fn preserves_builtin_capabilities_on_override_and_rejects_builtin_id_collision() {
+        let opencode = BUILTINS.iter().find(|b| b.id == "opencode").unwrap();
+        assert!(!opencode.web_ui);
+        assert!(opencode.acp && opencode.chat);
+
+        let tmp = std::env::temp_dir().join(format!("od_host_reg_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let mut cfg = HostConfig {
+            relay_url: "https://relay.example".to_string(),
+            host_id: "h1".to_string(),
+            host_token: "tok".to_string(),
+            host_name: "Host".to_string(),
+            version: "0.0.43".to_string(),
+            allowed_workspaces: vec![tmp.to_string_lossy().to_string()],
+            agents: vec![json!({
+                "id": "zcode",
+                "name": "ZCode Custom",
+                "kind": "exec",
+                "command": "/bin/sh",
+                "args": [],
+                "builtin": true,
+            })],
+            paired_at: "2026-01-01T00:00:00.000Z".to_string(),
+        };
+        let merged = merge_agents(&cfg).await;
+        let zcode = merged.iter().find(|a| a.id == "zcode").unwrap();
+        assert_eq!(zcode.capabilities.chat, Some(true));
+        assert_eq!(zcode.capabilities.exec, Some(true));
+        assert!(!zcode.capabilities.web_ui);
+
+        let collision = add_agent(
+            &tmp,
+            &mut cfg,
+            &json!({ "name": "Codex", "kind": "exec", "command": "/bin/sh" }),
+        )
+        .await;
+        assert!(matches!(collision, Err(("conflict", _))));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

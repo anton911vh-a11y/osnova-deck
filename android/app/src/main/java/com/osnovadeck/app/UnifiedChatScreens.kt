@@ -1321,8 +1321,8 @@ private fun readImageAttachment(context: Context, uri: Uri): PendingAttachment? 
 private fun readFileAttachment(context: Context, uri: Uri): Pair<PendingAttachment?, String?> = runCatching {
     val name = queryDisplayName(context, uri, "file.bin")
     val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
-    if (mime.startsWith("image/")) {
-        return@runCatching readImageAttachment(context, uri) to null
+    if (mime.startsWith("image/") && !mime.equals("image/svg+xml", ignoreCase = true)) {
+        readImageAttachment(context, uri)?.let { return@runCatching it to null }
     }
     val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
         val buffer = ByteArrayOutputStream()
@@ -1338,7 +1338,7 @@ private fun readFileAttachment(context: Context, uri: Uri): Pair<PendingAttachme
         buffer.toByteArray()
     } ?: return@runCatching null to "Не удалось прочитать «$name»"
 
-    val isText = (mime.startsWith("text/") || mime in listOf("application/json", "application/xml", "application/x-yaml")) &&
+    val isText = (mime.startsWith("text/") || mime in listOf("image/svg+xml", "application/json", "application/xml", "application/x-yaml")) &&
         bytes.size <= 48 * 1024 && !bytes.contains(0)
     PendingAttachment(
         id = UUID.randomUUID().toString(),

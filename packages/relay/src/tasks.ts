@@ -91,15 +91,15 @@ export class Tasks {
     return { ...task, bytes: this.live.get(key(task.hostId, id))?.bytes ?? task.bytes };
   }
 
-  event(hostId: string, topic: string, payload: Record<string, unknown>) {
+  event(hostId: string, topic: string, payload: Record<string, unknown>): TaskInfo["status"] | undefined {
     const id = payload.taskId;
-    if (typeof id !== "string") return;
+    if (typeof id !== "string") return undefined;
     if (topic === "task.finished" && payload.status === undefined) {
       payload = { ...payload, status: payload.exitCode === 0 ? "done" : "error" };
     }
     if (topic === "task.output" && ((payload.stream !== "stdout" && payload.stream !== "stderr") ||
-        typeof payload.data !== "string")) return;
-    if (topic !== "task.output" && payload.status !== "running" && !terminal.includes(String(payload.status))) return;
+        typeof payload.data !== "string")) return undefined;
+    if (topic !== "task.output" && payload.status !== "running" && !terminal.includes(String(payload.status))) return undefined;
     const task = this.store.snapshot.tasks.find(row => row.id === id && row.hostId === hostId);
     if (!task) {
       // A host can emit output before task.create has returned its ID.
@@ -112,9 +112,9 @@ export class Tasks {
             status: payload.status, exitCode: payload.exitCode } });
         }
       }
-      return;
+      return undefined;
     }
-    if (task.status !== "running") return;
+    if (task.status !== "running") return undefined;
 
     const live = this.state(task);
     if (topic === "task.output") {
@@ -135,21 +135,26 @@ export class Tasks {
         if (ws.bufferedAmount > BUFFER_LIMIT) ws.close(1013, "Task client too slow");
         else if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(frame));
       }
-      return;
+      return undefined;
     }
-    if (payload.status === "running") return;
+    if (payload.status === "running") return undefined;
     const status = payload.status as TaskInfo["status"];
     const exitCode = Number.isInteger(payload.exitCode) || payload.exitCode === null
       ? payload.exitCode as number | null : undefined;
+    let updated = false;
     this.store.update(data => {
-      Object.assign(data.tasks.find(row => row.id === id)!, {
+      const target = data.tasks.find(row => row.id === id && row.hostId === hostId);
+      if (!target) return;
+      updated = true;
+      Object.assign(target, {
         status, exitCode, finishedAt: nowIso(), bytes: live.bytes,
       });
       data.tasks = retainHistory(data.tasks);
     });
     for (const ws of live.clients) this.status(ws, { ...task, status, exitCode });
     this.prune();
-    this.onFinished?.(hostId, id, status);
+    if (updated) this.onFinished?.(hostId, id, status);
+    return updated ? status : undefined;
   }
 
   attach(task: TaskInfo, ws: WebSocket) {

@@ -41,10 +41,8 @@ export function prepareSpawn(
   platform: NodeJS.Platform = process.platform,
   nodeExec: string = process.execPath,
 ): SpawnSpec {
-  for (const part of [command, ...args]) {
-    if (/[\0\r\n]/.test(part)) {
-      throw new Error("Control characters are not allowed in spawn arguments");
-    }
+  if (/[\0\r\n]/.test(command) || args.some(part => part.includes("\0"))) {
+    throw new Error("Control characters are not allowed in spawn arguments");
   }
   if (platform !== "win32" || !/\.(?:cmd|bat)$/i.test(command)) {
     return { command, args };
@@ -52,6 +50,9 @@ export function prepareSpawn(
   const script = resolveWinNpmShim(command);
   if (script) {
     return { command: nodeExec, args: [script, ...args] };
+  }
+  if (args.some(part => /[\r\n]/.test(part))) {
+    throw new Error("Control characters are not allowed in spawn arguments");
   }
   const cmdLine = [command, ...args].map(quoteWinCmdArg).join(" ");
   return {

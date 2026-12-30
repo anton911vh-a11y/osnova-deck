@@ -296,7 +296,11 @@ async fn handle_command(
         },
         "workspaces.browse" => {
             let requested = payload.get("path").and_then(Value::as_str);
-            match browse_workspaces(&cfg.allowed_workspaces, requested) {
+            let restrict = payload
+                .get("restrictToAllowed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match browse_workspaces(&cfg.allowed_workspaces, requested, restrict) {
                 Ok(res) => CmdResultFrame::ok(id, res),
                 Err(msg) => CmdResultFrame::err(id, "bad-request", msg),
             }
@@ -598,7 +602,7 @@ async fn run_once(home: &Path, cfg: &mut HostConfig) -> Result<()> {
                             "acp.frame" => {
                                 let channel_id = frame.get("channelId").and_then(Value::as_str).unwrap_or("");
                                 let data = frame.get("data").and_then(Value::as_str).unwrap_or("");
-                                acp.send_frame(channel_id, data);
+                                acp.send_frame(channel_id, data, &cfg.allowed_workspaces);
                             }
                             "acp.close" => {
                                 let channel_id = frame.get("channelId").and_then(Value::as_str).unwrap_or("");

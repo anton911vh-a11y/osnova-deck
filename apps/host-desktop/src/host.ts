@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { HOST_ID_HEADER, type HostAccessInfo, type HostConnectCode } from "@osnova-deck/protocol";
@@ -82,6 +82,26 @@ function readJsonFile(path: string): unknown {
     return JSON.parse(readFileSync(path, "utf8")) as unknown;
   } catch {
     return undefined;
+  }
+}
+
+function readTailText(path: string, maxBytes = 128 * 1024): string {
+  const fd = openSync(path, "r");
+  try {
+    const { size } = fstatSync(fd);
+    if (size <= 0) return "";
+    const len = Math.min(size, maxBytes);
+    const offset = size - len;
+    const buf = Buffer.allocUnsafe(len);
+    const bytesRead = readSync(fd, buf, 0, len, offset);
+    const text = buf.subarray(0, bytesRead).toString("utf8");
+    if (offset > 0) {
+      const nl = text.indexOf("\n");
+      return nl >= 0 ? text.slice(nl + 1) : text;
+    }
+    return text;
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -790,7 +810,7 @@ export class HostController {
     }
     let logs: string[] = [];
     try {
-      logs = tailLines(readFileSync(this.logPath(), "utf8"), 220);
+      logs = tailLines(readTailText(this.logPath()), 220);
     } catch {
       logs = [];
     }

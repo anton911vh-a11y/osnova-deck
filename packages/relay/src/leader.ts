@@ -506,6 +506,34 @@ export class LeaderEngine {
     return undefined;
   }
 
+  /** Drop active runs and retry timers for a deleted room without mutating already-deleted room records. */
+  purgeRoom(roomId: string): void {
+    let changed = false;
+    for (const [runKey, run] of [...this.runs.entries()]) {
+      if (run.roomId !== roomId) continue;
+      run.finalized = true;
+      this.deferredRestores.delete(runKey);
+      this.clearRetryTimers(runKey);
+      for (const sub of run.subtasks) {
+        if (sub.relayTaskId) {
+          this.tasks.delete(`${sub.plan.hostId}/${sub.relayTaskId}`);
+          void this.deps.cancelTask?.(sub.plan.hostId, sub.relayTaskId)?.catch(() => undefined);
+        }
+      }
+      this.runs.delete(runKey);
+      changed = true;
+    }
+    if (changed) this.persist();
+  }
+
+  /** Stop all pending retry timers during relay shutdown while keeping unfinished runs persisted. */
+  shutdown(): void {
+    for (const runKey of [...this.retryTimers.keys()]) {
+      this.clearRetryTimers(runKey);
+    }
+    this.deferredRestores.clear();
+  }
+
   async cancel(roomId: string, parentTaskId: string): Promise<boolean> {
     const runKey = `${roomId}:${parentTaskId}`;
     const run = this.runs.get(runKey);

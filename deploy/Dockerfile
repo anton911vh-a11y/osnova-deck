@@ -1,7 +1,8 @@
 FROM node:24-alpine AS build
 WORKDIR /app
-COPY package.json package-lock.json ./
-COPY packages/relay/package.json packages/relay/package.json
+COPY package.json package-lock.json tsconfig.base.json ./
+COPY packages/protocol/package.json packages/protocol/package.json
+COPY packages/relay/package.json packages/relay/tsconfig.json packages/relay/
 RUN npm ci --no-audit --no-fund
 COPY packages/protocol/src/ packages/protocol/src/
 COPY packages/relay/src/ packages/relay/src/

@@ -54,6 +54,8 @@ internal fun parseGitHubRelease(json: JsonObject, allowPrerelease: Boolean = fal
     val version = sanitizeVersionTag(json.str("tag_name").orEmpty()) ?: return null
     val assets = json["assets"].items().map { it.obj() }
     val apk = assets.firstOrNull {
+        it.str("name")?.equals("osnova-deck.apk", ignoreCase = true) == true
+    } ?: assets.firstOrNull {
         it.str("name")?.endsWith(".apk", ignoreCase = true) == true
     } ?: return null
     val url = apk.str("browser_download_url")?.takeIf { it.startsWith("https://") } ?: return null

@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ZCodeChats } from "../src/chats/zcodeChats.ts";
 import { discoverZcode, findZcodeRuntimeBuiltin, zcodeEnv } from "../src/zcodeAgent.ts";
 
 let home: string;
@@ -48,4 +49,34 @@ it("prefers the newest runtime builtin provider config over the bundled fallback
 
 it("returns undefined when ZCode is not installed", async () => {
   expect(await discoverZcode("linux", { PATH: "/nonexistent" } as NodeJS.ProcessEnv, home)).toBeUndefined();
+});
+
+it("passes selected --model and handles multiline prompts in ZCodeChats without control-char errors", async () => {
+  const fakeCli = join(home, "fake-zcode.mjs");
+  await writeFile(
+    fakeCli,
+    `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(join(home, "argv.json"))}, JSON.stringify(process.argv.slice(2)));
+console.log(JSON.stringify({ type: "assistant", sessionId: "zc-native-1", text: "Готово!" }));
+`,
+  );
+  const updates: Array<Record<string, unknown>> = [];
+  const chats = new ZCodeChats({
+    command: process.execPath,
+    args: [fakeCli, "--prompt", "{prompt}"],
+    deckHome: home,
+  }, (_sid, update) => updates.push(update));
+
+  const created = await chats.new({ cwd: home, model: "GLM-5.4" });
+  chats.setPermissionMode(created.sessionId, "plan");
+  const res = await chats.prompt(created.sessionId, [{ type: "text", text: "Первая строка\nВторая строка" }]);
+  expect(res.stopReason).toBe("end_turn");
+
+  const { readFile } = await import("node:fs/promises");
+  const argv = JSON.parse(await readFile(join(home, "argv.json"), "utf8")) as string[];
+  expect(argv).toContain("--model");
+  expect(argv[argv.indexOf("--model") + 1]).toBe("GLM-5.4");
+  const promptArg = argv[argv.indexOf("--prompt") + 1];
+  expect(promptArg).toContain("Первая строка\nВторая строка");
+  expect(updates.some(u => u.sessionUpdate === "agent_message_chunk")).toBe(true);
 });

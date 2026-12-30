@@ -10,6 +10,45 @@ use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 
 pub type OutTx = mpsc::UnboundedSender<String>;
 
+const MAX_HTTP_BODY_BYTES: usize = 100 * 1024 * 1024;
+
+fn is_ws_handshake_header(name: &str) -> bool {
+    matches!(
+        name,
+        "sec-websocket-key"
+            | "sec-websocket-version"
+            | "sec-websocket-extensions"
+            | "connection"
+            | "upgrade"
+            | "host"
+    )
+}
+
+fn collect_response_headers(headers: &HeaderMap) -> serde_json::Map<String, Value> {
+    let mut resp_headers = serde_json::Map::new();
+    for (k, v) in headers {
+        let Ok(s) = v.to_str() else { continue };
+        let key = k.as_str().to_string();
+        match resp_headers.get_mut(&key) {
+            None => {
+                resp_headers.insert(key, Value::String(s.to_string()));
+            }
+            Some(Value::String(prev)) => {
+                let first = std::mem::take(prev);
+                resp_headers.insert(
+                    key,
+                    Value::Array(vec![Value::String(first), Value::String(s.to_string())]),
+                );
+            }
+            Some(Value::Array(arr)) => {
+                arr.push(Value::String(s.to_string()));
+            }
+            Some(_) => {}
+        }
+    }
+    resp_headers
+}
+
 struct HttpPending {
     body_tx: mpsc::UnboundedSender<Vec<u8>>,
     abort_tx: tokio::sync::oneshot::Sender<()>,
@@ -216,7 +255,19 @@ impl LocalProxy {
                         }
                         chunk = body_rx.recv() => match chunk {
                             Some(b) if b.is_empty() => break,
-                            Some(b) => body_bytes.extend_from_slice(&b),
+                            Some(b) => {
+                                if body_bytes.len().saturating_add(b.len()) > MAX_HTTP_BODY_BYTES {
+                                    send_json(&out, json!({
+                                        "type": "http.error",
+                                        "streamId": stream_id,
+                                        "code": "body-too-large",
+                                        "message": "Request body exceeds 100 MiB",
+                                    }));
+                                    streams.lock().unwrap().remove(&stream_id);
+                                    return;
+                                }
+                                body_bytes.extend_from_slice(&b);
+                            }
                             None => break,
                         }
                     }
@@ -242,12 +293,7 @@ impl LocalProxy {
             match resp {
                 Ok(mut response) => {
                     let status = response.status().as_u16();
-                    let mut resp_headers = serde_json::Map::new();
-                    for (k, v) in response.headers() {
-                        if let Ok(s) = v.to_str() {
-                            resp_headers.insert(k.as_str().to_string(), Value::String(s.to_string()));
-                        }
-                    }
+                    let resp_headers = collect_response_headers(response.headers());
                     send_json(&out, json!({
                         "type": "http.response",
                         "streamId": stream_id,
@@ -327,6 +373,9 @@ impl LocalProxy {
                 return;
             };
             for (k, v) in raw_headers {
+                if is_ws_handshake_header(&k) {
+                    continue;
+                }
                 if let (Ok(hn), Ok(hv)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(&v)) {
                     req.headers_mut().insert(hn, hv);
                 }
@@ -423,5 +472,28 @@ mod tests {
         proxy.allow_port(8080);
         assert!(proxy.is_port_allowed(8080));
         assert!(!proxy.is_port_allowed(9090));
+    }
+
+    #[test]
+    fn preserves_multiple_set_cookie_headers_and_filters_ws_handshake_headers() {
+        let mut hm = HeaderMap::new();
+        hm.append("set-cookie", HeaderValue::from_static("a=1; Path=/"));
+        hm.append("set-cookie", HeaderValue::from_static("b=2; Path=/"));
+        hm.insert("content-type", HeaderValue::from_static("text/html"));
+        let collected = collect_response_headers(&hm);
+        assert_eq!(
+            collected.get("set-cookie"),
+            Some(&json!(["a=1; Path=/", "b=2; Path=/"]))
+        );
+        assert_eq!(
+            collected.get("content-type"),
+            Some(&json!("text/html"))
+        );
+
+        assert!(is_ws_handshake_header("sec-websocket-key"));
+        assert!(is_ws_handshake_header("host"));
+        assert!(is_ws_handshake_header("upgrade"));
+        assert!(!is_ws_handshake_header("cookie"));
+        assert!(!is_ws_handshake_header("sec-websocket-protocol"));
     }
 }

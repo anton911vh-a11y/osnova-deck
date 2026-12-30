@@ -283,6 +283,31 @@ fn read_config(home: &PathBuf) -> Option<Value> {
     serde_json::from_str(&raw).ok()
 }
 
+fn load_prefs(home: &PathBuf) -> DesktopPrefs {
+    fs::read_to_string(home.join("desktop-prefs.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_prefs(home: &PathBuf, prefs: &DesktopPrefs) -> Result<(), String> {
+    fs::create_dir_all(home).map_err(|e| e.to_string())?;
+    let path = home.join("desktop-prefs.json");
+    let tmp = home.join(format!("desktop-prefs.json.{}.tmp", std::process::id()));
+    let data = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
+    fs::write(&tmp, data).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    let res = fs::rename(&tmp, &path);
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res.map_err(|e| e.to_string())
+}
+
 fn write_config(home: &PathBuf, value: &Value) -> Result<(), String> {
     fs::create_dir_all(home).map_err(|e| e.to_string())?;
     let path = home.join("config.json");
@@ -751,6 +776,9 @@ fn host_unpair(app: AppHandle, state: State<'_, AppState>) -> ActionResult {
 
 #[tauri::command]
 fn settings_update(app: AppHandle, state: State<'_, AppState>, settings: DesktopPrefs) -> ActionResult {
+    if let Err(err) = save_prefs(&state.home, &settings) {
+        return ActionResult { ok: false, message: None, error: Some(err) };
+    }
     *state.prefs.lock().unwrap() = settings;
     emit_state(&app, &state);
     ActionResult { ok: true, message: Some("Настройки обновлены".into()), error: None }
@@ -783,11 +811,13 @@ fn show_main(app: &AppHandle) {
 }
 
 fn main() {
+    let home = osnova_deck_home();
+    let initial_prefs = load_prefs(&home);
     let app_state = AppState {
         changes: Mutex::default(),
         monitor: Mutex::default(),
-        home: osnova_deck_home(),
-        prefs: Mutex::new(DesktopPrefs::default()),
+        home,
+        prefs: Mutex::new(initial_prefs),
         busy: Mutex::new(None),
         last_error: Mutex::new(None),
         daemon: Mutex::new(None),

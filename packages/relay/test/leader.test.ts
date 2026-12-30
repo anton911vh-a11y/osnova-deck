@@ -262,4 +262,39 @@ describe("leader engine planning", () => {
     expect(startedTasks).toEqual([]);
   });
 
+  it("purges active leader runs and cancels pending retry timers when a room is deleted", async () => {
+    let savedRuns: unknown[] = [];
+    let attempts = 0;
+    const engine = new LeaderEngine({
+      room: () => undefined,
+      hosts: () => hosts,
+      roomCommand: async (_roomId, cmd) => (cmd === "rooms.tasks.create" ? { taskId: "rtask-000077" } : { ok: true }),
+      createTask: async () => {
+        attempts += 1;
+        throw new Error("temporary offline");
+      },
+      saveRuns: runs => { savedRuns = runs; },
+      retryBaseDelayMs: 60,
+    });
+    const room: Room = {
+      id: "room_purge", name: "Purge", projectPath: "/work", ownerId: "u1", hostId: "h1",
+      members: [{ userId: "u1", displayName: "Owner", email: "o@example.com", role: "owner", joinedAt: "2026-01-01T00:00:00.000Z" }],
+      invitations: [],
+      hostConsents: { h1: "2026-01-01T00:00:00.000Z" },
+      team: { mode: "manual", members: [actor("h1", "zcode")] },
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    const started = await engine.start(room, { id: "rtask-000076", title: "Retry test", prompt: "Retry test", maxAttempts: 3 });
+    expect(started.started).toBe(true);
+    expect(attempts).toBe(1);
+    expect(engine.isRunning("room_purge", "rtask-000076")).toBe(true);
+
+    engine.purgeRoom("room_purge");
+    expect(engine.isRunning("room_purge", "rtask-000076")).toBe(false);
+    expect(savedRuns).toHaveLength(0);
+
+    await new Promise(resolve => setTimeout(resolve, 120));
+    expect(attempts).toBe(1);
+  });
+
 });

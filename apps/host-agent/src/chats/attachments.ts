@@ -27,6 +27,7 @@ function extForMime(mimeType: string): string {
     case "image/jpg": return "jpg";
     case "image/webp": return "webp";
     case "image/gif": return "gif";
+    case "image/svg+xml": return "svg";
     case "application/pdf": return "pdf";
     case "application/json": return "json";
     case "text/markdown": return "md";
@@ -38,6 +39,7 @@ function extForMime(mimeType: string): string {
 function isTextMime(mimeType: string): boolean {
   const mime = mimeType.toLowerCase().split(";")[0].trim();
   return mime.startsWith("text/") || [
+    "image/svg+xml",
     "application/json",
     "application/xml",
     "application/javascript",

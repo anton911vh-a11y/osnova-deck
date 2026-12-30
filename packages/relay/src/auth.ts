@@ -61,8 +61,11 @@ export class Auth {
 
   async createUserByAdmin(body: Record<string, unknown>): Promise<{ user: AdminUserSummary; password: string }> {
     const email = this.email(body);
-    const rawPassword = typeof body.password === "string" ? body.password.trim() : "";
-    const password = rawPassword.length > 0 ? rawPassword : generateReadablePassword(12);
+    if (body.password !== undefined && body.password !== null && typeof body.password !== "string") {
+      throw badRequest("Invalid password");
+    }
+    const providedPassword = typeof body.password === "string" && body.password.trim().length > 0 ? body.password : "";
+    const password = providedPassword.length > 0 ? providedPassword : generateReadablePassword(12);
     if (password.length < 8) throw badRequest("Password must have at least 8 characters");
     if (password.length > 1024) throw badRequest("Invalid password");
     const rawName = typeof body.displayName === "string" ? body.displayName.trim() : "";
@@ -94,8 +97,11 @@ export class Auth {
     targetUserId: string,
     body: Record<string, unknown>,
   ): Promise<{ user: AdminUserSummary; password: string; revokedSessionIds: string[] }> {
-    const rawPassword = typeof body.password === "string" ? body.password.trim() : "";
-    const password = rawPassword.length > 0 ? rawPassword : generateReadablePassword(12);
+    if (body.password !== undefined && body.password !== null && typeof body.password !== "string") {
+      throw badRequest("Invalid password");
+    }
+    const providedPassword = typeof body.password === "string" && body.password.trim().length > 0 ? body.password : "";
+    const password = providedPassword.length > 0 ? providedPassword : generateReadablePassword(12);
     if (password.length < 8) throw badRequest("Password must have at least 8 characters");
     if (password.length > 1024) throw badRequest("Invalid password");
     const salt = randomBytes(16).toString("hex");
@@ -122,7 +128,10 @@ export class Auth {
     };
   }
 
-  deleteUser(targetUserId: string, actingAdminId: string): { removedSessionIds: string[]; removedHostIds: string[] } {
+  deleteUser(
+    targetUserId: string,
+    actingAdminId: string,
+  ): { removedSessionIds: string[]; removedHostIds: string[]; removedRoomIds: string[] } {
     if (targetUserId === actingAdminId) {
       throw badRequest("Cannot delete the administrator account");
     }
@@ -132,6 +141,7 @@ export class Auth {
       if (target.role === "admin") throw badRequest("Cannot delete the administrator account");
       const removedSessionIds = data.sessions.filter(s => s.userId === targetUserId).map(s => s.id);
       const removedHostIds = data.hosts.filter(h => h.ownerId === targetUserId).map(h => h.id);
+      const removedRoomIds = data.rooms.filter(r => r.ownerId === targetUserId).map(r => r.id);
       const hostSet = new Set(removedHostIds);
       data.users = data.users.filter(row => row.id !== targetUserId);
       data.sessions = data.sessions.filter(s => s.userId !== targetUserId);
@@ -140,7 +150,7 @@ export class Auth {
         .map(h => h.members?.some(m => m.userId === targetUserId)
           ? { ...h, members: h.members.filter(m => m.userId !== targetUserId) }
           : h);
-      data.hostConnectCodes = data.hostConnectCodes.filter(c => !hostSet.has(c.hostId));
+      data.hostConnectCodes = data.hostConnectCodes.filter(c => !hostSet.has(c.hostId) && c.createdBy !== targetUserId);
       data.pairingCodes = data.pairingCodes.filter(p => p.ownerId !== targetUserId);
       data.tasks = data.tasks.filter(t => !hostSet.has(t.hostId));
       const ownedHostSet = new Set(removedHostIds);
@@ -151,7 +161,7 @@ export class Auth {
           pruneUserFromRoom(copy, targetUserId, ownedHostSet);
           return copy;
         });
-      return { removedSessionIds, removedHostIds };
+      return { removedSessionIds, removedHostIds, removedRoomIds };
     });
   }
 

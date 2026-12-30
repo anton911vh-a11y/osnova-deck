@@ -247,10 +247,37 @@ impl Store {
     pub fn open(dir: &Path) -> Result<Self> {
         fs::create_dir_all(dir)?;
         let path = dir.join("relay-state.json");
+        let backup = path.with_extension("json.bak");
         let data = if path.exists() {
             let raw = fs::read_to_string(&path)
                 .with_context(|| format!("Failed to read {}", path.display()))?;
-            serde_json::from_str(&raw).unwrap_or_default()
+            match serde_json::from_str(&raw) {
+                Ok(parsed) => parsed,
+                Err(primary_err) => {
+                    let corrupt = path.with_extension(format!("json.corrupt-{}", now_ms()));
+                    let _ = fs::rename(&path, &corrupt);
+                    if backup.exists() {
+                        let bak_raw = fs::read_to_string(&backup)
+                            .with_context(|| format!("Failed to read backup {}", backup.display()))?;
+                        let recovered: StoreData = serde_json::from_str(&bak_raw).with_context(|| {
+                            format!(
+                                "Relay store {} is corrupt ({primary_err}) and backup {} is also invalid",
+                                corrupt.display(),
+                                backup.display()
+                            )
+                        })?;
+                        let store = Self { path, data: recovered };
+                        store.save()?;
+                        return Ok(store);
+                    }
+                    return Err(primary_err).with_context(|| {
+                        format!(
+                            "Relay store {} is corrupt and no backup is available",
+                            corrupt.display()
+                        )
+                    });
+                }
+            }
         } else {
             StoreData::default()
         };
@@ -258,7 +285,8 @@ impl Store {
     }
 
     pub fn save(&self) -> Result<()> {
-        let tmp = self.path.with_extension(format!("tmp.{}", now_ms()));
+        let tmp = self.path.with_extension(format!("json.{}", random_id("tmp")));
+        let backup = self.path.with_extension("json.bak");
         let json = serde_json::to_string_pretty(&self.data)?;
         fs::write(&tmp, json)?;
         #[cfg(unix)]
@@ -266,7 +294,19 @@ impl Store {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
         }
-        fs::rename(&tmp, &self.path)?;
+        if self.path.exists() {
+            let _ = fs::copy(&self.path, &backup);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&backup, fs::Permissions::from_mode(0o600));
+            }
+        }
+        let res = fs::rename(&tmp, &self.path);
+        if res.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        res?;
         Ok(())
     }
 }

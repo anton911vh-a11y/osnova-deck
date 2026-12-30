@@ -109,10 +109,13 @@ it("toggling auto-continue for one agent leaves the global default untouched", a
   });
   try {
     await manager.setEnabled("dsh", false);
+    await manager.setEnabled("zcode", false);
     const prefs = loadAgentPrefs(home);
     expect(prefs.autoContinueOnLimit).toBeUndefined();
     expect((prefs as unknown as Record<string, { autoContinueOnLimit?: boolean }>).dsh?.autoContinueOnLimit).toBe(false);
+    expect(prefs.zcode?.autoContinueOnLimit).toBe(false);
     expect(manager.isEnabled("dsh")).toBe(false);
+    expect(manager.isEnabled("zcode")).toBe(false);
     expect(manager.isEnabled("codex")).toBe(true);
 
     await manager.setEnabled(undefined, false);

@@ -169,7 +169,11 @@ async function run(config: HostConfig, home: string): Promise<void> {
           exec.updateWorkspaces(next);
           return { allowedWorkspaces: [...next] };
         });
-        case "workspaces.browse": return browseWorkspaces(config.allowedWorkspaces, optionalString(data.path, "path"));
+        case "workspaces.browse": return browseWorkspaces(
+          config.allowedWorkspaces,
+          optionalString(data.path, "path"),
+          data.restrictToAllowed === true,
+        );
         case "host.logs": return readHostLogs(home, typeof data.lines === "number" ? data.lines : 200);
         case "git.summary": return gitSummary(string(data.cwd, "cwd"), config.allowedWorkspaces);
         case "task.cancel": {

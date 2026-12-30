@@ -99,11 +99,14 @@ export function isWithinRoot(canonical: string, canonicalRoot: string, platform:
 }
 
 const SENSITIVE_PATH_SEGMENTS = new Set([
-  ".ssh", ".gnupg", ".aws", ".osnova-deck", ".dsh", ".kube", ".claude", ".codex", "keychains",
+  ".ssh", ".gnupg", ".aws", ".osnova-deck", ".dsh", ".kube", ".claude", ".codex", ".docker", "keychains",
 ]);
 
 export function isSensitivePath(targetPath: string): boolean {
-  return targetPath.split(/[\\/]+/).filter(Boolean).some(seg => SENSITIVE_PATH_SEGMENTS.has(seg.toLowerCase()));
+  if (targetPath.split(/[\\/]+/).filter(Boolean).some(seg => SENSITIVE_PATH_SEGMENTS.has(seg.toLowerCase()))) {
+    return true;
+  }
+  return /[\\/]\.git[\\/](?:hooks|config)(?:[\\/]|$)/i.test(targetPath);
 }
 
 export async function validateCwd(cwd: string, roots: string[]): Promise<string> {

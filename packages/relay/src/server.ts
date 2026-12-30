@@ -19,7 +19,7 @@ import { Notifier } from "./notify.ts";
 import { proxyHeaders, proxyHttp, proxyWs } from "./proxy.ts";
 import { digest, equal, expires, isLive, Store, type Host, type StoredLeaderRun } from "./store.ts";
 import { LeaderEngine, type LeaderStartResult, type LeaderTaskSpec } from "./leader.ts";
-import { Rooms } from "./rooms.ts";
+import { pruneHostFromRoom, Rooms } from "./rooms.ts";
 import { Tasks } from "./tasks.ts";
 import { Tunnel } from "./tunnel.ts";
 import { PWA_ICON_SVG, PWA_MANIFEST, PWA_SW, WEB_CLIENT_HTML, WEB_CLIENT_JS } from "./webClient.ts";
@@ -214,15 +214,26 @@ export async function createRelayServer(options: RelayOptions) {
   const appSockets = new Map<WebSocket, string>();
   const hostSockets = new Map<WebSocket, { hostId: string; userId: string }>();
   const hostPairingSessions = new Map<string, HostPairingSession>();
-  const roomSockets = new Map<string, Set<WebSocket>>();
+  const roomSockets = new Map<string, Map<WebSocket, string>>();
   const connections = new Set<import("node:net").Socket>();
   const broadcastRoom = (roomId: string, type: string, detail?: Record<string, unknown>) => {
     const clients = roomSockets.get(roomId);
     if (!clients?.size) return;
     const payload = JSON.stringify({ type, roomId, at: nowIso(), ...(detail ? { detail } : {}) });
-    for (const ws of clients) {
+    for (const ws of clients.keys()) {
       if (ws.readyState === WebSocket.OPEN) ws.send(payload);
     }
+  };
+  const revokeRoomSockets = (roomId: string, shouldRevoke: (userId: string) => boolean, reason = "Room access revoked") => {
+    const clients = roomSockets.get(roomId);
+    if (!clients) return;
+    for (const [ws, uid] of [...clients.entries()]) {
+      if (shouldRevoke(uid)) {
+        clients.delete(ws);
+        ws.close(1008, reason);
+      }
+    }
+    if (!clients.size) roomSockets.delete(roomId);
   };
   const requests = new Set<Promise<void>>();
   const wsServer = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024, perMessageDeflate: false });
@@ -443,16 +454,17 @@ export async function createRelayServer(options: RelayOptions) {
         break;
       case "task.output":
       case "task.status":
-      case "task.finished":
-        tasks.event(hostId, frame.topic, payload);
-        if (frame.topic === "task.status" && (payload.status === "done" || payload.status === "error")) {
+      case "task.finished": {
+        const terminalStatus = tasks.event(hostId, frame.topic, payload);
+        if (terminalStatus === "done" || terminalStatus === "error") {
           notifier.notify({
             hostName,
-            kind: payload.status === "error" ? "error" : "done",
-            title: payload.status === "error" ? "Задача завершилась с ошибкой" : "Задача завершена",
+            kind: terminalStatus === "error" ? "error" : "done",
+            title: terminalStatus === "error" ? "Задача завершилась с ошибкой" : "Задача завершена",
           });
         }
         break;
+      }
       case "agent.notification": {
         const kind = payload.kind === "error" || payload.kind === "permission" ? payload.kind : "done";
         const title = typeof payload.title === "string" && payload.title ? payload.title : "Событие агента";
@@ -681,7 +693,7 @@ export async function createRelayServer(options: RelayOptions) {
   }
 
   async function hostRequest(
-    req: IncomingMessage, res: ServerResponse, actingUser: User, host: Host, role: HostAccessRole, suffix: string | undefined,
+    req: IncomingMessage, res: ServerResponse, actingUser: User, host: Host, role: HostAccessRole, suffix: string | undefined, search = "",
   ) {
     const method = req.method;
     const requireOwner = () => {
@@ -714,6 +726,9 @@ export async function createRelayServer(options: RelayOptions) {
           data.hosts = data.hosts.filter(row => row.id !== host.id);
           data.hostConnectCodes = data.hostConnectCodes.filter(row => row.hostId !== host.id);
           data.tasks = data.tasks.filter(row => row.hostId !== host.id);
+          for (const room of data.rooms) {
+            pruneHostFromRoom(room, host.id);
+          }
         });
         revokeHostSessions(host.id, () => true);
         tunnels.get(host.id)?.ws.terminate();
@@ -803,11 +818,17 @@ export async function createRelayServer(options: RelayOptions) {
       }
     }
     if (suffix === "workspaces/browse" && method === "POST") {
-      return json(res, 200, await command(host.id, "workspaces.browse", await readBody(req)));
+      const body = await readBody(req);
+      return json(res, 200, await command(host.id, "workspaces.browse", {
+        ...body,
+        ...(role !== "owner" ? { restrictToAllowed: true } : {}),
+      }));
     }
     if (suffix === "logs" && method === "GET") {
       requireOwner();
-      return json(res, 200, await command(host.id, "host.logs", {}));
+      const rawLines = Number(new URLSearchParams(search).get("lines") || 200);
+      const lines = Number.isFinite(rawLines) ? Math.max(10, Math.min(1000, Math.trunc(rawLines))) : 200;
+      return json(res, 200, await command(host.id, "host.logs", { lines }));
     }
     if (suffix === "git" && method === "POST") {
       const body = await readBody(req);
@@ -1061,14 +1082,26 @@ export async function createRelayServer(options: RelayOptions) {
           return json(res, 200, { user: updated.user, password: updated.password });
         }
         if (!adminUserPath[2] && method === "DELETE") {
-          const { removedSessionIds, removedHostIds } = auth.deleteUser(targetId, user.id);
+          const { removedSessionIds, removedHostIds, removedRoomIds } = auth.deleteUser(targetId, user.id);
           const removedSessions = new Set(removedSessionIds);
           for (const [ws, id] of appSockets) if (removedSessions.has(id)) ws.close(1008, "Account deleted");
+          for (const [ws, info] of hostSockets) if (info.userId === targetId) ws.close(1008, "Account deleted");
           for (const key of uiRoutes.keys()) {
             const sid = key.split("/")[0];
             if (removedSessions.has(sid)) uiRoutes.delete(key);
           }
-          for (const hostId of removedHostIds) tunnels.get(hostId)?.ws.terminate();
+          for (const [key, ticket] of tickets) {
+            if (ticket.userId === targetId) tickets.delete(key);
+          }
+          for (const hostId of removedHostIds) {
+            revokeHostSessions(hostId, () => true);
+            tunnels.get(hostId)?.ws.terminate();
+          }
+          for (const roomId of removedRoomIds) {
+            leader.purgeRoom(roomId);
+            revokeRoomSockets(roomId, () => true, "Room deleted");
+          }
+          for (const roomId of [...roomSockets.keys()]) revokeRoomSockets(roomId, uid => uid === targetId, "Account deleted");
           tasks.prune();
           return json(res, 204);
         }
@@ -1143,7 +1176,7 @@ export async function createRelayServer(options: RelayOptions) {
     const hostPath = HOST_PATH.exec(pathname);
     if (hostPath) {
       const { host, role } = access(user.id, hostPath[1]);
-      return hostRequest(req, res, user, host, role, hostPath[2]);
+      return hostRequest(req, res, user, host, role, hostPath[2], search);
     }
 
     const roomService = (roomId: string) => {
@@ -1181,12 +1214,9 @@ export async function createRelayServer(options: RelayOptions) {
           return json(res, 200, { room });
         }
         if (method === "DELETE") {
+          leader.purgeRoom(roomId);
           rooms.remove(roomId, user.id);
-          const clients = roomSockets.get(roomId);
-          if (clients) {
-            for (const ws of clients) ws.close(1008, "Room deleted");
-            roomSockets.delete(roomId);
-          }
+          revokeRoomSockets(roomId, () => true, "Room deleted");
           return json(res, 204);
         }
         throw notFound();
@@ -1228,6 +1258,7 @@ export async function createRelayServer(options: RelayOptions) {
       }
       if (suffix === "leave" && method === "POST") {
         rooms.leave(roomId, user.id);
+        revokeRoomSockets(roomId, uid => uid === user.id, "Left room");
         broadcastRoom(roomId, "member.updated", { userId: user.id });
         return json(res, 204);
       }
@@ -1247,6 +1278,7 @@ export async function createRelayServer(options: RelayOptions) {
         }
         if (method === "DELETE") {
           rooms.removeMember(roomId, user.id, targetUserId);
+          revokeRoomSockets(roomId, uid => uid === targetUserId, "Removed from room");
           broadcastRoom(roomId, "member.updated", { userId: targetUserId });
           return json(res, 204);
         }
@@ -1617,7 +1649,9 @@ export async function createRelayServer(options: RelayOptions) {
             const version = field(asObject(frame), "version", 128);
             const agentList = agents(hello.agents);
             store.update(data => {
-              Object.assign(data.hosts.find(row => row.id === host.id)!, { platform, version, agents: agentList, lastSeen: nowIso() });
+              const target = data.hosts.find(row => row.id === host.id);
+              if (!target) throw unauthorized();
+              Object.assign(target, { platform, version, agents: agentList, lastSeen: nowIso() });
             });
             tunnels.get(host.id)?.ws.terminate();
             tunnels.set(host.id, tunnel);
@@ -1687,10 +1721,10 @@ export async function createRelayServer(options: RelayOptions) {
         upgrade(ws => {
           let clients = roomSockets.get(roomId);
           if (!clients) {
-            clients = new Set();
+            clients = new Map();
             roomSockets.set(roomId, clients);
           }
-          clients.add(ws);
+          clients.set(ws, user.id);
           ws.once("close", () => {
             clients?.delete(ws);
             if (clients && !clients.size) roomSockets.delete(roomId);
@@ -1753,6 +1787,7 @@ export async function createRelayServer(options: RelayOptions) {
   function close() {
     return closing ??= (async () => {
       clearInterval(maintenance);
+      leader.shutdown();
       const httpClosed = new Promise<void>((resolve, reject) => {
         server.close(error => error ? reject(error) : resolve());
       });

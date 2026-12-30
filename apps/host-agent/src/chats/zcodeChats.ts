@@ -355,21 +355,42 @@ export class ZCodeChats implements CustomChatBackend {
 
     const baseArgs = (this.opts.args ?? []).filter(arg => arg !== "--prompt" && arg !== "{prompt}");
     const args: string[] = [...baseArgs];
+    if (session.model && /^[A-Za-z0-9._:/-]{1,120}$/.test(session.model) &&
+        !args.some(arg => arg === "-m" || arg === "--model" || arg.startsWith("--model="))) {
+      args.push("--model", session.model);
+    }
     if (session.zcodeSessionId) args.push("--resume", session.zcodeSessionId);
     args.push("--cwd", session.cwd, "--mode", zcodeNativeMode(mode), "--json", "--no-color");
     for (const path of attachPaths) args.push("--attach", path);
     args.push("--prompt", fullPrompt);
 
-    const prepared = prepareSpawn(this.opts.command, args);
-    const child = spawn(prepared.command, prepared.args, {
-      cwd: session.cwd,
-      env: { ...process.env, ...this.opts.env },
-      detached,
-      shell: false,
-      stdio: "pipe",
-      windowsHide: true,
-      windowsVerbatimArguments: prepared.windowsVerbatimArguments,
-    });
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      let prepared;
+      try {
+        prepared = prepareSpawn(this.opts.command, args);
+      } catch (err) {
+        if (err instanceof Error && /Control characters/i.test(err.message)) {
+          const fallbackArgs = [...args.slice(0, -1), fullPrompt.replace(/[\r\n]+/g, " ")];
+          prepared = prepareSpawn(this.opts.command, fallbackArgs);
+        } else {
+          throw err;
+        }
+      }
+      child = spawn(prepared.command, prepared.args, {
+        cwd: session.cwd,
+        env: { ...process.env, ...this.opts.env },
+        detached,
+        shell: false,
+        stdio: "pipe",
+        windowsHide: true,
+        windowsVerbatimArguments: prepared.windowsVerbatimArguments,
+      });
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error);
+      this.opts.onTurnFinished?.(sessionId, "error");
+      return { stopReason: "error", error: errMsg };
+    }
     const run: ActiveZcodeRun = { child, cancelled: false };
     this.active.set(sessionId, run);
 

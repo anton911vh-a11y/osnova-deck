@@ -173,7 +173,9 @@ jobs:
               --title "$TITLE" --prerelease=false --latest
           else
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --title "$TITLE" --generate-notes --latest
+              --title "$TITLE" --generate-notes --latest \
+              || gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+                --title "$TITLE" --prerelease=false --latest
           fi
           shopt -s nullglob
           files=(artifacts/*)

@@ -40,7 +40,13 @@ export function pruneHostFromRoom(room: Room, hostId: string): void {
       }
     }
     if (Array.isArray(room.team.subordinates)) {
-      room.team.subordinates = room.team.subordinates.filter(sub => typeof sub !== "string" || !isRemoved(sub));
+      room.team.subordinates = room.team.subordinates.filter(sub => {
+        if (typeof sub === "string") return !isRemoved(sub);
+        if (sub && typeof sub === "object" && "hostId" in sub) {
+          return (sub as { hostId?: unknown }).hostId !== hostId;
+        }
+        return true;
+      });
     }
   }
 }
@@ -55,9 +61,17 @@ export function pruneUserFromRoom(room: Room, userId: string, ownedHostIds: Set<
         member.userId !== userId && member.id !== userActor && (!member.hostId || !ownedHostIds.has(member.hostId)));
     }
     if (room.team.leader === userActor) delete room.team.leader;
+    if (room.team.experts) {
+      for (const [skill, actorId] of Object.entries(room.team.experts)) {
+        if (actorId === userActor) delete room.team.experts[skill];
+      }
+    }
+    if (Array.isArray(room.team.subordinates)) {
+      room.team.subordinates = room.team.subordinates.filter(sub => typeof sub !== "string" || sub !== userActor);
+    }
   }
   for (const hostId of ownedHostIds) {
-    if (hostId !== room.hostId) pruneHostFromRoom(room, hostId);
+    pruneHostFromRoom(room, hostId);
   }
 }
 

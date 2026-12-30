@@ -97,19 +97,16 @@ export class ClientTerminals {
 
   private async directory(params: Record<string, unknown>, sessionId: string): Promise<string> {
     const raw = typeof params.cwd === "string" && params.cwd.trim() ? params.cwd.trim() : undefined;
-    if (raw) {
-      if (this.options.validateCwd) {
-        try {
-          await this.options.validateCwd(raw);
-        } catch (error) {
-          throw new RpcError({ code: -32602, message: error instanceof Error ? error.message : "Terminal directory is not allowed" });
-        }
+    const candidate = raw ?? this.options.sessionCwd?.(sessionId);
+    if (!candidate) throw new RpcError({ code: -32602, message: "Expected a cwd string" });
+    if (this.options.validateCwd) {
+      try {
+        await this.options.validateCwd(candidate);
+      } catch (error) {
+        throw new RpcError({ code: -32602, message: error instanceof Error ? error.message : "Terminal directory is not allowed" });
       }
-      return raw;
     }
-    const fallback = this.options.sessionCwd?.(sessionId);
-    if (!fallback) throw new RpcError({ code: -32602, message: "Expected a cwd string" });
-    return fallback;
+    return candidate;
   }
 
   private async create(params: Record<string, unknown>): Promise<unknown> {
@@ -155,10 +152,15 @@ export class ClientTerminals {
         entry.truncated = true;
         return;
       }
+      if (buffer.length >= entry.limit) {
+        entry.truncated = entry.truncated || buffer.length > entry.limit || entry.output.length > 0;
+        entry.output = Buffer.from(buffer.subarray(buffer.length - entry.limit));
+        return;
+      }
       const combined = Buffer.concat([entry.output, buffer]);
       if (combined.length > entry.limit) {
         entry.truncated = true;
-        entry.output = combined.subarray(combined.length - entry.limit);
+        entry.output = Buffer.from(combined.subarray(combined.length - entry.limit));
       } else {
         entry.output = combined;
       }

@@ -231,7 +231,8 @@ fn path_id(id: &str) -> Result<String, String> {
 
 fn normalize_origin(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    let with_scheme = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+    let lower = trimmed.to_ascii_lowercase();
+    let with_scheme = if lower.starts_with("http://") || lower.starts_with("https://") {
         trimmed.to_string()
     } else {
         format!("https://{trimmed}")
@@ -292,13 +293,15 @@ async fn auth_login(state: State<'_, ClientState>, input: Value) -> Result<Value
         .await
         .map_err(|e| e.to_string())?;
     let status = resp.status();
-    let parsed: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let text = resp.text().await.unwrap_or_default();
+    let parsed: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({}));
     if !status.is_success() {
         let msg = parsed
             .pointer("/error/message")
             .and_then(Value::as_str)
-            .unwrap_or("Ошибка авторизации");
-        return Err(msg.to_string());
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("Ошибка авторизации (HTTP {})", status.as_u16()));
+        return Err(msg);
     }
     let user = parsed.get("user").cloned().unwrap_or(Value::Null);
     let token = parsed.get("accessToken").and_then(Value::as_str).unwrap_or("").to_string();
@@ -321,7 +324,23 @@ async fn auth_login(state: State<'_, ClientState>, input: Value) -> Result<Value
 }
 
 #[tauri::command]
-fn auth_logout(state: State<'_, ClientState>) -> Result<Value, String> {
+async fn auth_logout(state: State<'_, ClientState>) -> Result<Value, String> {
+    let prev = {
+        let data = state.data.lock().unwrap();
+        let id = data.active_id.clone();
+        data.profiles
+            .iter()
+            .find(|p| p.id() == id && !p.access_token.is_empty())
+            .map(|p| (p.origin.clone(), p.access_token.clone()))
+    };
+    if let Some((origin, token)) = prev {
+        let _ = state
+            .http
+            .post(format!("{origin}/v1/auth/logout"))
+            .bearer_auth(token)
+            .send()
+            .await;
+    }
     let mut data = state.data.lock().unwrap();
     let id = data.active_id.clone();
     if let Some(p) = data.profiles.iter_mut().find(|p| p.id() == id) {
@@ -329,6 +348,7 @@ fn auth_logout(state: State<'_, ClientState>) -> Result<Value, String> {
         p.access_token.clear();
         p.refresh_token.clear();
     }
+    state.save(&data)?;
     Ok(state.auth_state(&data))
 }
 
@@ -497,7 +517,7 @@ async fn hosts_delete(state: State<'_, ClientState>, host_id: String) -> Result<
 #[tauri::command]
 async fn hosts_rescan(state: State<'_, ClientState>, host_id: String) -> Result<Value, String> {
     let host_id = path_id(&host_id)?;
-    let v = state.api(reqwest::Method::POST, &format!("/v1/hosts/{host_id}/agents/rescan"), Some(json!({}))).await?;
+    let v = state.api(reqwest::Method::POST, &format!("/v1/hosts/{host_id}/rescan"), Some(json!({}))).await?;
     Ok(v.get("agents").cloned().unwrap_or_else(|| json!([])))
 }
 

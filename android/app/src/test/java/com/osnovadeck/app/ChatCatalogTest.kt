@@ -195,4 +195,18 @@ class ChatCatalogTest {
         assertNull(agents.agentOrNull("missing"))
     }
 
+    @Test fun prefersCanonicalReleaseApkAssetOverOtherApkAssets() {
+        val rel = parseGitHubRelease(parseJson("""
+            {
+              "tag_name": "v0.0.44",
+              "assets": [
+                {"name": "legacy-other.apk", "browser_download_url": "https://example.com/other.apk", "size": 100},
+                {"name": "osnova-deck.apk", "browser_download_url": "https://example.com/osnova-deck.apk", "size": 200, "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+              ]
+            }
+        """.trimIndent())!!)!!
+        assertEquals("https://example.com/osnova-deck.apk", rel.downloadUrl)
+        assertEquals(200L, rel.sizeBytes)
+    }
+
 }

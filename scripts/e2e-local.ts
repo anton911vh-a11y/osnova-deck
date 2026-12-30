@@ -17,9 +17,7 @@ const PORT = Number(process.env.E2E_PORT ?? 18000 + Math.floor(Math.random() * 1
 const BASE = "http://127.0.0.1:" + PORT;
 const DATA_DIR = mkdtempSync(join(tmpdir(), "osnova-deck-e2e-relay-"));
 const HOST_HOME = mkdtempSync(join(tmpdir(), "osnova-deck-e2e-host-"));
-// host agent only allows workspaces under $HOME by default
-const WORKSPACE = join(homedir(), "osnova-deck-e2e-workspace");
-mkdirSync(WORKSPACE, { recursive: true });
+const WORKSPACE = mkdtempSync(join(tmpdir(), "osnova-deck-e2e-ws-"));
 const children: ChildProcess[] = [];
 let accessToken = "";
 let cookie = "";
@@ -117,6 +115,13 @@ async function main() {
   log("e2e", "host online: " + host.id + " agents=" + host.agents.map((a) => a.id + ":" + a.kind).join(","));
   if (!host.agents.some((a) => a.kind === "acp")) throw new Error("no acp agents discovered");
 
+  // Authorize the temporary e2e workspace on the paired host
+  const wsPatch = await api("/v1/hosts/" + host.id + "/workspaces", {
+    method: "PATCH",
+    body: JSON.stringify({ allowedWorkspaces: [WORKSPACE] }),
+  });
+  if (!wsPatch.ok) throw new Error("workspaces update failed: " + wsPatch.status + " " + (await wsPatch.text()));
+
   // 6. ACP sessions for each requested agent
   const wanted = (process.env.E2E_AGENTS ?? "dsh,antigravity").split(",");
   for (const agentId of wanted) {
@@ -136,17 +141,29 @@ async function testAcp(hostId: string, agentId: string) {
     headers: { authorization: "Bearer " + accessToken },
   });
   let nextId = 1;
-  const pending = new Map<number, (msg: any) => void>();
+  const pending = new Map<number, { resolve: (msg: any) => void; timer: NodeJS.Timeout }>();
   const updates: any[] = [];
   const send = (method: string, params: unknown) => new Promise<any>((resolve, reject) => {
     const id = nextId++;
-    pending.set(id, resolve);
+    const timer = setTimeout(() => {
+      if (pending.has(id)) {
+        pending.delete(id);
+        reject(new Error("timeout " + method));
+      }
+    }, 180_000);
+    timer.unref?.();
+    pending.set(id, { resolve, timer });
     ws.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
-    setTimeout(() => { if (pending.has(id)) { pending.delete(id); reject(new Error("timeout " + method)); } }, 180_000);
   });
   ws.on("message", (raw) => {
     const msg = JSON.parse(raw.toString());
-    if (msg.id && pending.has(msg.id)) { pending.get(msg.id)!(msg); pending.delete(msg.id); return; }
+    if (msg.id && pending.has(msg.id)) {
+      const entry = pending.get(msg.id)!;
+      clearTimeout(entry.timer);
+      pending.delete(msg.id);
+      entry.resolve(msg);
+      return;
+    }
     if (msg.method === "session/update") updates.push(msg.params);
     if (msg.method === "session/request_permission") {
       ws.send(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { outcome: { outcome: "selected", optionId: msg.params?.options?.[0]?.optionId ?? "allow-once" } } }));
@@ -206,6 +223,9 @@ function killGroup(child: ChildProcess, signal: NodeJS.Signals) {
 const cleanup = () => {
   if (process.env.KEEP === "1") return;
   for (const c of children) killGroup(c, "SIGTERM");
+  for (const dir of [DATA_DIR, HOST_HOME, WORKSPACE]) {
+    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
 };
 
 async function waitForPort(): Promise<void> {
@@ -220,8 +240,11 @@ async function waitForPort(): Promise<void> {
 process.on("exit", cleanup);
 process.on("SIGINT", () => { cleanup(); process.exit(130); });
 
-main().catch((e) => {
+main().then(() => {
+  cleanup();
+  setTimeout(() => process.exit(0), 200);
+}).catch((e) => {
   console.error("[e2e] FAIL", e);
   cleanup();
-  setTimeout(() => process.exit(1), 1500);
+  setTimeout(() => process.exit(1), 500);
 });
