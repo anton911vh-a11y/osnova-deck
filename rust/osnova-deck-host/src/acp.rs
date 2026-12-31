@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use crate::sync_util::LockExt;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
@@ -35,7 +36,7 @@ struct AgentHub {
 
 impl AgentHub {
     fn detach(&self, channel_id: &str) {
-        self.channels.lock().unwrap().remove(channel_id);
+        self.channels.lock_safe().remove(channel_id);
         self.routes
             .lock()
             .unwrap()
@@ -46,8 +47,8 @@ impl AgentHub {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
-        let channels = std::mem::take(&mut *self.channels.lock().unwrap());
-        self.routes.lock().unwrap().clear();
+        let channels = std::mem::take(&mut *self.channels.lock_safe());
+        self.routes.lock_safe().clear();
         drop(channels);
     }
 }
@@ -71,15 +72,15 @@ impl AcpManager {
     }
 
     pub async fn open(&self, cfg: &HostConfig, agent_id: &str, channel_id: &str) {
-        if self.channel_agent.lock().unwrap().contains_key(channel_id) {
+        if self.channel_agent.lock_safe().contains_key(channel_id) {
             send_json(&self.out, json!({ "type": "acp.ready", "channelId": channel_id }));
             return;
         }
 
-        let has_hub = self.hubs.lock().unwrap().contains_key(agent_id);
+        let has_hub = self.hubs.lock_safe().contains_key(agent_id);
         if !has_hub {
             let _guard = self.spawn_lock.lock().await;
-            if !self.hubs.lock().unwrap().contains_key(agent_id) {
+            if !self.hubs.lock_safe().contains_key(agent_id) {
                 let agents = merge_agents(cfg).await;
                 let Some(agent) = agents.into_iter().find(|a| a.id == agent_id) else {
                     send_json(&self.out, json!({
@@ -131,8 +132,8 @@ impl AcpManager {
             }
         }
 
-        if let Some(hub) = self.hubs.lock().unwrap().get(agent_id) {
-            hub.channels.lock().unwrap().insert(channel_id.to_string());
+        if let Some(hub) = self.hubs.lock_safe().get(agent_id) {
+            hub.channels.lock_safe().insert(channel_id.to_string());
         }
         self.channel_agent
             .lock()
@@ -215,7 +216,7 @@ impl AcpManager {
                                 && (msg.get("result").is_some() || msg.get("error").is_some());
                             if is_response {
                                 if let Some(internal_id) = msg.get("id").and_then(Value::as_u64) {
-                                    let route = routes_reader.lock().unwrap().remove(&internal_id);
+                                    let route = routes_reader.lock_safe().remove(&internal_id);
                                     if let Some(route) = route {
                                         msg["id"] = route.original_id;
                                         if let Ok(data) = serde_json::to_string(&msg) {
@@ -229,7 +230,7 @@ impl AcpManager {
                                 }
                             } else {
                                 // Notification or agent-initiated request: broadcast to attached channels.
-                                let targets: Vec<String> = channels_reader.lock().unwrap().iter().cloned().collect();
+                                let targets: Vec<String> = channels_reader.lock_safe().iter().cloned().collect();
                                 for ch in targets {
                                     send_json(&out_writer, json!({
                                         "type": "acp.frame",
@@ -244,21 +245,21 @@ impl AcpManager {
                 }
             }
 
-            let closed: Vec<String> = channels_reader.lock().unwrap().drain().collect();
-            routes_reader.lock().unwrap().clear();
+            let closed: Vec<String> = channels_reader.lock_safe().drain().collect();
+            routes_reader.lock_safe().clear();
             {
-                let mut map = chan_agent_cleanup.lock().unwrap();
+                let mut map = chan_agent_cleanup.lock_safe();
                 for ch in &closed {
                     map.remove(ch);
                 }
             }
-            hubs_cleanup.lock().unwrap().remove(&aid);
+            hubs_cleanup.lock_safe().remove(&aid);
             for ch in closed {
                 send_json(&out_writer, json!({ "type": "acp.close", "channelId": ch }));
             }
         });
 
-        self.hubs.lock().unwrap().insert(
+        self.hubs.lock_safe().insert(
             agent_id.to_string(),
             AgentHub {
                 stdin_tx,
@@ -289,7 +290,7 @@ impl AcpManager {
             return;
         }
 
-        let Some(agent_id) = self.channel_agent.lock().unwrap().get(channel_id).cloned() else {
+        let Some(agent_id) = self.channel_agent.lock_safe().get(channel_id).cloned() else {
             return;
         };
         if let Some(method) = msg.get("method").and_then(Value::as_str) {
@@ -334,14 +335,14 @@ impl AcpManager {
                 return;
             }
         }
-        let hubs = self.hubs.lock().unwrap();
+        let hubs = self.hubs.lock_safe();
         let Some(hub) = hubs.get(&agent_id) else {
             return;
         };
 
         if let (Some(_method), Some(original_id)) = (msg.get("method"), msg.get("id").cloned()) {
             let internal_id = NEXT_RPC_ID.fetch_add(1, Ordering::Relaxed);
-            hub.routes.lock().unwrap().insert(
+            hub.routes.lock_safe().insert(
                 internal_id,
                 PendingRoute {
                     channel_id: channel_id.to_string(),
@@ -356,16 +357,16 @@ impl AcpManager {
     }
 
     pub fn close(&self, channel_id: &str) {
-        if let Some(agent_id) = self.channel_agent.lock().unwrap().remove(channel_id) {
-            if let Some(hub) = self.hubs.lock().unwrap().get(&agent_id) {
+        if let Some(agent_id) = self.channel_agent.lock_safe().remove(channel_id) {
+            if let Some(hub) = self.hubs.lock_safe().get(&agent_id) {
                 hub.detach(channel_id);
             }
         }
     }
 
     pub fn disconnect(&self) {
-        self.channel_agent.lock().unwrap().clear();
-        let hubs = std::mem::take(&mut *self.hubs.lock().unwrap());
+        self.channel_agent.lock_safe().clear();
+        let hubs = std::mem::take(&mut *self.hubs.lock_safe());
         for (_, mut hub) in hubs {
             hub.stop();
         }
@@ -391,13 +392,13 @@ mod tests {
             .spawn_hub("fake", "/bin/sh", &["-c".to_string(), script.to_string()])
             .unwrap();
         {
-            let hubs = manager.hubs.lock().unwrap();
+            let hubs = manager.hubs.lock_safe();
             let hub = hubs.get("fake").unwrap();
-            hub.channels.lock().unwrap().insert("c1".to_string());
-            hub.channels.lock().unwrap().insert("c2".to_string());
+            hub.channels.lock_safe().insert("c1".to_string());
+            hub.channels.lock_safe().insert("c2".to_string());
         }
         {
-            let mut map = manager.channel_agent.lock().unwrap();
+            let mut map = manager.channel_agent.lock_safe();
             map.insert("c1".to_string(), "fake".to_string());
             map.insert("c2".to_string(), "fake".to_string());
         }

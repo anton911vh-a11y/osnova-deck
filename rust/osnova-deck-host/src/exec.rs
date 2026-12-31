@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use crate::sync_util::LockExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::oneshot;
@@ -157,7 +158,7 @@ impl ExecManager {
             .map_err(|err| ("agent-error", format!("Failed to spawn '{command}': {err}")))?;
 
         let (cancel_tx, mut cancel_rx) = oneshot::channel::<()>();
-        self.running.lock().unwrap().insert(task_id.clone(), cancel_tx);
+        self.running.lock_safe().insert(task_id.clone(), cancel_tx);
 
         let out = self.out.clone();
         let running = self.running.clone();
@@ -224,7 +225,7 @@ impl ExecManager {
             };
 
             let _ = tokio::join!(t_stdout, t_stderr);
-            running.lock().unwrap().remove(&tid);
+            running.lock_safe().remove(&tid);
             send_event(&out, "task.status", json!({
                 "taskId": tid,
                 "status": status,
@@ -236,7 +237,7 @@ impl ExecManager {
     }
 
     pub fn cancel(&self, task_id: &str) -> Result<Value, (&'static str, String)> {
-        if let Some(cancel_tx) = self.running.lock().unwrap().remove(task_id) {
+        if let Some(cancel_tx) = self.running.lock_safe().remove(task_id) {
             let _ = cancel_tx.send(());
             Ok(json!({ "ok": true }))
         } else {
@@ -245,7 +246,7 @@ impl ExecManager {
     }
 
     pub fn stop_all(&self) {
-        let pending = std::mem::take(&mut *self.running.lock().unwrap());
+        let pending = std::mem::take(&mut *self.running.lock_safe());
         for (_, tx) in pending {
             let _ = tx.send(());
         }

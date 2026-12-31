@@ -27,8 +27,8 @@ android {
         applicationId = "com.osnovadeck.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 43
-        versionName = "0.0.43"
+        versionCode = 44
+        versionName = "0.0.44"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

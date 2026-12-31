@@ -10,6 +10,7 @@ mod protocol;
 mod proxy;
 mod registry;
 mod room_space;
+mod sync_util;
 mod tools;
 
 use anyhow::{anyhow, bail, Context, Result};

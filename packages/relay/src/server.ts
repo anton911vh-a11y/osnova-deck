@@ -61,9 +61,9 @@ interface HostPairingSession {
 const MAX_HOST_PAIRING_SESSIONS = 200;
 const HOST_CONNECT_TTL_MS = 600_000;
 const VERSION = "1.0.0";
-const APP_VERSION = process.env.APP_VERSION || "0.0.43";
+const APP_VERSION = process.env.APP_VERSION || "0.0.44";
 const parsedVersionCode = Number(process.env.APP_VERSION_CODE);
-const APP_VERSION_CODE = Number.isSafeInteger(parsedVersionCode) && parsedVersionCode > 0 ? parsedVersionCode : 43;
+const APP_VERSION_CODE = Number.isSafeInteger(parsedVersionCode) && parsedVersionCode > 0 ? parsedVersionCode : 44;
 const GITHUB_REPO = "anton911vh-a11y/osnova-deck";
 const DEFAULT_TRUSTED_PROXIES = ["127.0.0.1", "::1"];
 const PAIR_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";

@@ -6,6 +6,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
+use crate::sync_util::LockExt;
 
 use crate::store::{
     constant_time_eq, now_ms, random_id, random_token, sha256_hex, GuestLinkRecord,
@@ -90,7 +91,7 @@ pub async fn create_guest_link(
         .unwrap_or(DEFAULT_GUEST_TTL_MS)
         .clamp(60_000, MAX_GUEST_TTL_MS);
 
-    let mut store = state.store.lock().unwrap();
+    let mut store = state.store.lock_safe();
     let default_label = if let Some(ref rid) = room_id {
         let Some(room) = store.data.rooms.iter().find(|r| &r.id == rid) else {
             return api_error(StatusCode::NOT_FOUND, "not-found", "Room not found");
@@ -196,7 +197,7 @@ pub async fn list_guest_links(State(state): State<Arc<AppState>>, headers: Heade
         Err(resp) => return resp,
     };
     let now = now_ms();
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     let links: Vec<Value> = store
         .data
         .guest_links
@@ -229,7 +230,7 @@ pub async fn revoke_guest_link(
         Ok(u) => u,
         Err(resp) => return resp,
     };
-    let mut store = state.store.lock().unwrap();
+    let mut store = state.store.lock_safe();
     let Some(link) = store
         .data
         .guest_links
@@ -255,7 +256,7 @@ pub async fn list_guest_requests(
         Ok(u) => u,
         Err(resp) => return resp,
     };
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     let Some(link) = store
         .data
         .guest_links
@@ -282,7 +283,7 @@ pub async fn approve_guest_request(
         Err(resp) => return resp,
     };
     let (approved, room_and_host) = {
-        let mut store = state.store.lock().unwrap();
+        let mut store = state.store.lock_safe();
         let Some(link_idx) = store
             .data
             .guest_links
@@ -355,7 +356,7 @@ pub async fn dismiss_guest_request(
         Ok(u) => u,
         Err(resp) => return resp,
     };
-    let mut store = state.store.lock().unwrap();
+    let mut store = state.store.lock_safe();
     let Some(link) = store
         .data
         .guest_links
@@ -383,7 +384,7 @@ pub async fn guest_view_json(
     let token_hash = sha256_hex(token.trim());
     let now = now_ms();
     let meta = {
-        let store = state.store.lock().unwrap();
+        let store = state.store.lock_safe();
         let Some(link) = store
             .data
             .guest_links
@@ -469,7 +470,7 @@ pub async fn guest_submit_message(
         .take(64)
         .collect();
 
-    let mut store = state.store.lock().unwrap();
+    let mut store = state.store.lock_safe();
     let Some(link) = store
         .data
         .guest_links

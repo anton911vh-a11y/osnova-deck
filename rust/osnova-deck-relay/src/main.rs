@@ -1,5 +1,6 @@
 mod guest;
 mod store;
+mod sync_util;
 
 use anyhow::Result;
 use axum::{
@@ -20,6 +21,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use crate::sync_util::LockExt;
 use tokio::sync::{mpsc, oneshot};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
@@ -207,7 +209,7 @@ fn authenticate_host(state: &AppState, headers: &HeaderMap) -> Result<HostRecord
         return Err(api_error(StatusCode::UNAUTHORIZED, "unauthorized", "Missing host id"));
     }
     let token_hash = sha256_hex(&token);
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     store
         .data
         .hosts
@@ -218,7 +220,7 @@ fn authenticate_host(state: &AppState, headers: &HeaderMap) -> Result<HostRecord
 }
 
 fn issue_host_connect_code(state: &AppState, host_id: &str, created_by: &str) -> Result<Value, Response> {
-    let mut store = state.store.lock().unwrap();
+    let mut store = state.store.lock_safe();
     let Some(host) = store.data.hosts.iter().find(|h| h.id == host_id).cloned() else {
         return Err(api_error(StatusCode::NOT_FOUND, "not-found", "Host not found"));
     };
@@ -300,7 +302,7 @@ fn client_ip(headers: &HeaderMap, PeerIp(peer): PeerIp) -> String {
 fn check_rate_limit(state: &AppState, key: &str, max_requests: usize, window_ms: u64) -> Result<(), Response> {
     let now = now_ms();
     let cutoff = now.saturating_sub(window_ms);
-    let mut map = state.rate_limits.lock().unwrap();
+    let mut map = state.rate_limits.lock_safe();
     if map.len() > 256 {
         map.retain(|_, timestamps| {
             timestamps.retain(|&ts| ts > cutoff);
@@ -335,12 +337,12 @@ pub(crate) async fn send_cmd(
         .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "host-offline", "Host is offline"))?;
     let id = random_id("cmd");
     let (resp_tx, resp_rx) = oneshot::channel();
-    state.pending_cmds.lock().unwrap().insert(id.clone(), resp_tx);
+    state.pending_cmds.lock_safe().insert(id.clone(), resp_tx);
     let frame = json!({ "type": "cmd", "id": id, "cmd": cmd, "payload": payload });
     let line = serde_json::to_string(&frame)
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &e.to_string()))?;
     if tx.send(line).is_err() {
-        state.pending_cmds.lock().unwrap().remove(&id);
+        state.pending_cmds.lock_safe().remove(&id);
         return Err(api_error(StatusCode::SERVICE_UNAVAILABLE, "host-offline", "Host tunnel closed"));
     }
     match tokio::time::timeout(std::time::Duration::from_secs(30), resp_rx).await {
@@ -356,7 +358,7 @@ pub(crate) async fn send_cmd(
             }
         }
         _ => {
-            state.pending_cmds.lock().unwrap().remove(&id);
+            state.pending_cmds.lock_safe().remove(&id);
             Err(api_error(StatusCode::GATEWAY_TIMEOUT, "timeout", "Host command timed out"))
         }
     }
@@ -386,7 +388,7 @@ pub(crate) fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<User
     };
     let hash = sha256_hex(&token);
     let now = now_ms();
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     let Some(session) = store
         .data
         .sessions
@@ -464,7 +466,7 @@ async fn register(
     let access_token = random_token();
     let refresh_token = random_token();
 
-    let mut store = state.store.lock().unwrap();
+    let mut store = state.store.lock_safe();
     if state.allow_registration == RegistrationMode::FirstUser && !store.data.users.is_empty() {
         return api_error(StatusCode::FORBIDDEN, "forbidden", "Registration is disabled");
     }
@@ -529,7 +531,7 @@ async fn login(
         return api_error(StatusCode::BAD_REQUEST, "bad-request", "Invalid password");
     }
     let user_opt = {
-        let store = state.store.lock().unwrap();
+        let store = state.store.lock_safe();
         store.data.users.iter().find(|u| u.email == email).cloned()
     };
     // Always run scrypt on blocking threadpool to prevent both contention and user enumeration timing.
@@ -553,7 +555,7 @@ async fn login(
     let access_token = random_token();
     let refresh_token = random_token();
     let now = now_ms();
-    let mut store = state.store.lock().unwrap();
+    let mut store = state.store.lock_safe();
     store.data.sessions.retain(|s| s.expires_at_ms > now);
     store.data.sessions.push(SessionRecord {
         id: random_id("sess"),
@@ -596,7 +598,7 @@ async fn refresh(
     let now = now_ms();
     let new_access = random_token();
     let new_refresh = random_token();
-    let mut store = state.store.lock().unwrap();
+    let mut store = state.store.lock_safe();
     store.data.sessions.retain(|s| s.expires_at_ms > now);
     let Some(session) = store.data.sessions.iter_mut().find(|s| {
         s.expires_at_ms > now
@@ -627,7 +629,7 @@ async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
     }
     if let Some(token) = bearer_token(&headers) {
         let token_hash = sha256_hex(&token);
-        let mut store = state.store.lock().unwrap();
+        let mut store = state.store.lock_safe();
         let before = store.data.sessions.len();
         store
             .data
@@ -657,7 +659,7 @@ async fn admin_users(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     if user.role != "admin" {
         return api_error(StatusCode::FORBIDDEN, "forbidden", "Admin access required");
     }
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     let users: Vec<Value> = store
         .data
         .users
@@ -684,7 +686,7 @@ async fn create_pairing_code(State(state): State<Arc<AppState>>, headers: Header
     };
     let code = new_pair_code();
     let expires_at_ms = now_ms() + 600_000;
-    let mut store = state.store.lock().unwrap();
+    let mut store = state.store.lock_safe();
     store
         .data
         .pairing_codes
@@ -727,7 +729,7 @@ async fn claim_pairing(
         .to_ascii_uppercase();
     let code_hash = sha256_hex(&code);
     let now = now_ms();
-    let mut store = state.store.lock().unwrap();
+    let mut store = state.store.lock_safe();
     let Some(idx) = store
         .data
         .pairing_codes
@@ -798,8 +800,8 @@ async fn list_hosts(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
         Ok(u) => u,
         Err(resp) => return resp,
     };
-    let store = state.store.lock().unwrap();
-    let online = state.tunnels.lock().unwrap();
+    let store = state.store.lock_safe();
+    let online = state.tunnels.lock_safe();
     let hosts: Vec<Value> = store
         .data
         .hosts
@@ -815,7 +817,7 @@ async fn host_self_access_get(State(state): State<Arc<AppState>>, headers: Heade
         Ok(h) => h,
         Err(resp) => return resp,
     };
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     Json(json!({ "access": host_access_json(&host, &store.data.users, true, None) })).into_response()
 }
 
@@ -831,7 +833,7 @@ async fn host_self_access_patch(
     let Some(multi_user) = body.get("multiUser").and_then(Value::as_bool) else {
         return api_error(StatusCode::BAD_REQUEST, "bad-request", "multiUser must be a boolean");
     };
-    let mut store = state.store.lock().unwrap();
+    let mut store = state.store.lock_safe();
     let Some(idx) = store.data.hosts.iter().position(|h| h.id == authed.id) else {
         return api_error(StatusCode::NOT_FOUND, "not-found", "Host not found");
     };
@@ -866,7 +868,7 @@ async fn host_self_remove_member(
         Ok(h) => h,
         Err(resp) => return resp,
     };
-    let mut store = state.store.lock().unwrap();
+    let mut store = state.store.lock_safe();
     let Some(idx) = store.data.hosts.iter().position(|h| h.id == authed.id) else {
         return api_error(StatusCode::NOT_FOUND, "not-found", "Host not found");
     };
@@ -902,7 +904,7 @@ async fn connect_host_by_code(
     let requested_host_id = body.get("hostId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
     let code_hash = sha256_hex(&code);
     let now = now_ms();
-    let mut store = state.store.lock().unwrap();
+    let mut store = state.store.lock_safe();
     let Some(host_id) = store
         .data
         .host_connect_codes
@@ -920,7 +922,7 @@ async fn connect_host_by_code(
     let Some(idx) = store.data.hosts.iter().position(|h| h.id == host_id) else {
         return api_error(StatusCode::NOT_FOUND, "invalid-code", "Компьютер больше не привязан");
     };
-    let online = state.tunnels.lock().unwrap().contains_key(&host_id);
+    let online = state.tunnels.lock_safe().contains_key(&host_id);
     if store.data.hosts[idx].owner_id == user.id {
         let view = host_summary_json(&store.data.hosts[idx], &store.data.users, online, &user.id);
         return Json(json!({ "host": view, "role": "owner", "alreadyMember": true })).into_response();
@@ -958,7 +960,7 @@ async fn host_access_get(
         Ok(u) => u,
         Err(resp) => return resp,
     };
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     let Some(host) = store.data.hosts.iter().find(|h| h.id == host_id) else {
         return api_error(StatusCode::NOT_FOUND, "not-found", "Host not found");
     };
@@ -981,7 +983,7 @@ async fn host_access_patch(
     let Some(multi_user) = body.get("multiUser").and_then(Value::as_bool) else {
         return api_error(StatusCode::BAD_REQUEST, "bad-request", "multiUser must be a boolean");
     };
-    let mut store = state.store.lock().unwrap();
+    let mut store = state.store.lock_safe();
     let Some(idx) = store.data.hosts.iter().position(|h| h.id == host_id) else {
         return api_error(StatusCode::NOT_FOUND, "not-found", "Host not found");
     };
@@ -992,7 +994,7 @@ async fn host_access_patch(
     if let Err(err) = store.save() {
         return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &err.to_string());
     }
-    let online = state.tunnels.lock().unwrap().contains_key(&host_id);
+    let online = state.tunnels.lock_safe().contains_key(&host_id);
     Json(json!({
         "access": host_access_json(&store.data.hosts[idx], &store.data.users, true, Some(&user.id)),
         "host": host_summary_json(&store.data.hosts[idx], &store.data.users, online, &user.id),
@@ -1012,7 +1014,7 @@ async fn host_access_add_member(
     };
     let raw_target = body.get("userId").and_then(Value::as_str).unwrap_or("").trim();
     let normalized = raw_target.to_ascii_lowercase();
-    let mut store = state.store.lock().unwrap();
+    let mut store = state.store.lock_safe();
     let Some(idx) = store.data.hosts.iter().position(|h| h.id == host_id) else {
         return api_error(StatusCode::NOT_FOUND, "not-found", "Host not found");
     };
@@ -1046,7 +1048,7 @@ async fn host_access_add_member(
     if let Err(err) = store.save() {
         return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &err.to_string());
     }
-    let online = state.tunnels.lock().unwrap().contains_key(&host_id);
+    let online = state.tunnels.lock_safe().contains_key(&host_id);
     Json(json!({
         "access": host_access_json(&store.data.hosts[idx], &store.data.users, true, Some(&user.id)),
         "host": host_summary_json(&store.data.hosts[idx], &store.data.users, online, &user.id),
@@ -1064,7 +1066,7 @@ async fn host_access_remove_member(
         Err(resp) => return resp,
     };
     let target_id = if target_param == "me" { user.id.clone() } else { target_param };
-    let mut store = state.store.lock().unwrap();
+    let mut store = state.store.lock_safe();
     let Some(idx) = store.data.hosts.iter().position(|h| h.id == host_id) else {
         return api_error(StatusCode::NOT_FOUND, "not-found", "Host not found");
     };
@@ -1084,7 +1086,7 @@ async fn host_access_remove_member(
     if role != "owner" {
         return StatusCode::NO_CONTENT.into_response();
     }
-    let online = state.tunnels.lock().unwrap().contains_key(&host_id);
+    let online = state.tunnels.lock_safe().contains_key(&host_id);
     Json(json!({
         "access": host_access_json(&store.data.hosts[idx], &store.data.users, true, Some(&user.id)),
         "host": host_summary_json(&store.data.hosts[idx], &store.data.users, online, &user.id),
@@ -1163,7 +1165,7 @@ async fn start_host_pairing_session(
     let code = new_pair_code();
     let poll_secret = random_token();
     {
-        let mut map = state.host_pairing_sessions.lock().unwrap();
+        let mut map = state.host_pairing_sessions.lock_safe();
         map.retain(|_, s| s.expires_at_ms > now);
         if map.len() >= 200 {
             if let Some(first) = map.keys().next().cloned() {
@@ -1219,7 +1221,7 @@ async fn poll_host_pairing_session(
     let secret = body.get("pollSecret").and_then(Value::as_str).unwrap_or("").trim();
     let secret_hash = sha256_hex(secret);
     let now = now_ms();
-    let mut map = state.host_pairing_sessions.lock().unwrap();
+    let mut map = state.host_pairing_sessions.lock_safe();
     let Some(sess) = map.get(&session_id) else {
         return api_error(StatusCode::NOT_FOUND, "not-found", "Pairing session not found");
     };
@@ -1256,7 +1258,7 @@ async fn approve_host_pairing_session(
     let now = now_ms();
     let multi_user = body.get("multiUser").and_then(Value::as_bool).unwrap_or(false);
 
-    let mut map = state.host_pairing_sessions.lock().unwrap();
+    let mut map = state.host_pairing_sessions.lock_safe();
     let Some((_, sess)) = map
         .iter_mut()
         .find(|(_, s)| s.approved.is_none() && s.expires_at_ms > now && constant_time_eq(&s.code_hash, &code_hash))
@@ -1278,7 +1280,7 @@ async fn approve_host_pairing_session(
         multi_user,
         members: Vec::new(),
     };
-    let mut store = state.store.lock().unwrap();
+    let mut store = state.store.lock_safe();
     store.data.hosts.push(host.clone());
     if let Err(err) = store.save() {
         return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &err.to_string());
@@ -1413,7 +1415,7 @@ async fn host_rescan(
     match send_cmd(&state, &host_id, "agents.rescan", json!({})).await {
         Ok(res) => {
             if let Some(agents) = res.get("agents").and_then(Value::as_array) {
-                let mut store = state.store.lock().unwrap();
+                let mut store = state.store.lock_safe();
                 if let Some(host_rec) = store.data.hosts.iter_mut().find(|h| h.id == host_id) {
                     host_rec.agents = agents.clone();
                     let _ = store.save();
@@ -1564,7 +1566,7 @@ async fn list_rooms(State(state): State<Arc<AppState>>, headers: HeaderMap) -> R
         Ok(u) => u,
         Err(resp) => return resp,
     };
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     let rooms: Vec<&RoomRecord> = store
         .data
         .rooms
@@ -1588,7 +1590,7 @@ async fn create_room(
     if name.is_empty() || project_path.is_empty() {
         return api_error(StatusCode::BAD_REQUEST, "bad-request", "Room name and projectPath are required");
     }
-    let mut store = state.store.lock().unwrap();
+    let mut store = state.store.lock_safe();
     let requested_host = body.get("hostId").and_then(Value::as_str).unwrap_or("");
     let host_id = if !requested_host.is_empty() {
         if !store.data.hosts.iter().any(|h| h.id == requested_host && h.owner_id == user.id) {
@@ -1630,7 +1632,7 @@ async fn room_invitations(State(state): State<Arc<AppState>>, headers: HeaderMap
         Err(resp) => return resp,
     };
     let now = now_ms();
-    let store = state.store.lock().unwrap();
+    let store = state.store.lock_safe();
     let mut out = Vec::new();
     for room in &store.data.rooms {
         for inv in &room.invitations {
@@ -1687,7 +1689,7 @@ async fn invite_room_member(
     };
     let raw_target = body.get("userId").and_then(Value::as_str).unwrap_or("").trim();
     let normalized = raw_target.to_ascii_lowercase();
-    let mut store = state.store.lock().unwrap();
+    let mut store = state.store.lock_safe();
     let Some(target_id) = store
         .data
         .users
@@ -1729,7 +1731,7 @@ async fn join_room(
         Err(resp) => return resp,
     };
     let now = now_ms();
-    let mut store = state.store.lock().unwrap();
+    let mut store = state.store.lock_safe();
     let Some(room) = store.data.rooms.iter_mut().find(|r| r.id == room_id) else {
         return api_error(StatusCode::NOT_FOUND, "not-found", "Room not found");
     };
@@ -1769,7 +1771,7 @@ async fn room_proxy_list(
         Err(resp) => return resp,
     };
     let host_id = {
-        let store = state.store.lock().unwrap();
+        let store = state.store.lock_safe();
         let Some(room) = store.data.rooms.iter().find(|r| r.id == room_id) else {
             return api_error(StatusCode::NOT_FOUND, "not-found", "Room not found");
         };
@@ -1824,7 +1826,7 @@ async fn tunnel_ws(
     }
     let token_hash = sha256_hex(&token);
     let valid = {
-        let store = state.store.lock().unwrap();
+        let store = state.store.lock_safe();
         store
             .data
             .hosts
@@ -1891,7 +1893,7 @@ async fn handle_tunnel(state: Arc<AppState>, host_id: String, socket: WebSocket)
                                 break;
                             }
                             {
-                                let mut store = state.store.lock().unwrap();
+                                let mut store = state.store.lock_safe();
                                 let Some(host_rec) = store.data.hosts.iter_mut().find(|h| h.id == host_id) else {
                                     break;
                                 };
@@ -1910,7 +1912,7 @@ async fn handle_tunnel(state: Arc<AppState>, host_id: String, socket: WebSocket)
                             }
                             if !registered {
                                 registered = true;
-                                state.tunnels.lock().unwrap().insert(host_id.clone(), tx.clone());
+                                state.tunnels.lock_safe().insert(host_id.clone(), tx.clone());
                             }
                             let hello_ok = json!({
                                 "type": "hello-ok",
@@ -1931,7 +1933,7 @@ async fn handle_tunnel(state: Arc<AppState>, host_id: String, socket: WebSocket)
                                     .or_else(|| frame.get("payload").and_then(Value::as_array))
                                     .cloned();
                                 if let Some(agents) = next_agents {
-                                    let mut store = state.store.lock().unwrap();
+                                    let mut store = state.store.lock_safe();
                                     if let Some(host_rec) = store.data.hosts.iter_mut().find(|h| h.id == host_id) {
                                         host_rec.agents = agents;
                                         let _ = store.save();
@@ -1948,7 +1950,7 @@ async fn handle_tunnel(state: Arc<AppState>, host_id: String, socket: WebSocket)
                         "pong" => {}
                         "cmd.result" => {
                             if let Some(id) = frame.get("id").and_then(Value::as_str) {
-                                if let Some(waiter) = state.pending_cmds.lock().unwrap().remove(id) {
+                                if let Some(waiter) = state.pending_cmds.lock_safe().remove(id) {
                                     let _ = waiter.send(frame);
                                 }
                             }
@@ -1964,7 +1966,7 @@ async fn handle_tunnel(state: Arc<AppState>, host_id: String, socket: WebSocket)
             }
         }
     }
-    let mut tunnels = state.tunnels.lock().unwrap();
+    let mut tunnels = state.tunnels.lock_safe();
     if tunnels.get(&host_id).is_some_and(|current| current.same_channel(&tx)) {
         tunnels.remove(&host_id);
     }
@@ -2651,7 +2653,7 @@ mod tests {
         let code_v: Value = serde_json::from_slice(&axum::body::to_bytes(code_r.into_body(), 65536).await.unwrap()).unwrap();
         let claim_r = app.clone().oneshot(Request::builder().method("POST").uri("/v1/pairing/claim")
             .header("content-type", "application/json")
-            .body(Body::from(json!({"code": code_v["code"], "host": {"name":"PC","platform":"linux","version":"0.0.43","agents":[]}}).to_string())).unwrap()).await.unwrap();
+            .body(Body::from(json!({"code": code_v["code"], "host": {"name":"PC","platform":"linux","version":"0.0.44","agents":[]}}).to_string())).unwrap()).await.unwrap();
         let claim_v: Value = serde_json::from_slice(&axum::body::to_bytes(claim_r.into_body(), 65536).await.unwrap()).unwrap();
         let host_id = claim_v["hostId"].as_str().unwrap();
 
@@ -2708,7 +2710,7 @@ mod tests {
         // Reverse QR pairing session from unpaired PC
         let start = app.clone().oneshot(Request::builder().method("POST").uri("/v1/pairing/host-sessions")
             .header("content-type", "application/json")
-            .body(Body::from(r#"{"host":{"name":"Lab PC","platform":"linux-x64","version":"0.0.43","agents":[]}}"#)).unwrap()).await.unwrap();
+            .body(Body::from(r#"{"host":{"name":"Lab PC","platform":"linux-x64","version":"0.0.44","agents":[]}}"#)).unwrap()).await.unwrap();
         assert_eq!(start.status(), StatusCode::CREATED);
         let sv: Value = serde_json::from_slice(&axum::body::to_bytes(start.into_body(), 65536).await.unwrap()).unwrap();
         let sid = sv["sessionId"].as_str().unwrap();
@@ -2841,7 +2843,7 @@ mod tests {
 
         let _ = app.clone().oneshot(Request::builder().method("POST").uri("/v1/pairing/claim")
             .header("content-type", "application/json")
-            .body(Body::from(json!({"code": pcode_v["code"], "host": {"name":"Box","platform":"linux","version":"0.0.43","agents":[]}}).to_string())).unwrap()).await.unwrap();
+            .body(Body::from(json!({"code": pcode_v["code"], "host": {"name":"Box","platform":"linux","version":"0.0.44","agents":[]}}).to_string())).unwrap()).await.unwrap();
 
         let room_res = app.clone().oneshot(Request::builder().method("POST").uri("/v1/rooms")
             .header("authorization", format!("Bearer {tok1}"))
@@ -2929,7 +2931,7 @@ mod tests {
 
         let claim_res = app.clone().oneshot(Request::builder().method("POST").uri("/v1/pairing/claim")
             .header("content-type", "application/json")
-            .body(Body::from(json!({"code": pcode_v["code"], "host": {"name":"Box","platform":"linux","version":"0.0.43","agents":[]}}).to_string())).unwrap()).await.unwrap();
+            .body(Body::from(json!({"code": pcode_v["code"], "host": {"name":"Box","platform":"linux","version":"0.0.44","agents":[]}}).to_string())).unwrap()).await.unwrap();
         let claim_v: Value = serde_json::from_slice(&axum::body::to_bytes(claim_res.into_body(), 65536).await.unwrap()).unwrap();
         let host_id = claim_v["hostId"].as_str().unwrap().to_string();
 
@@ -2941,7 +2943,7 @@ mod tests {
 
         // Attach fake tunnel responder
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-        state.tunnels.lock().unwrap().insert(host_id.clone(), tx);
+        state.tunnels.lock_safe().insert(host_id.clone(), tx);
         let seen_cmds = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
         let seen_clone = seen_cmds.clone();
         let state_clone = state.clone();
@@ -2951,13 +2953,13 @@ mod tests {
                 let id = frame["id"].as_str().unwrap().to_string();
                 let cmd = frame["cmd"].as_str().unwrap().to_string();
                 let payload = frame["payload"].clone();
-                seen_clone.lock().unwrap().push((cmd.clone(), payload));
+                seen_clone.lock_safe().push((cmd.clone(), payload));
                 let reply = if cmd == "agents.rescan" {
                     json!({ "ok": true, "payload": { "agents": [{ "id": "codex", "name": "Codex", "kind": "exec" }] } })
                 } else {
                     json!({ "ok": true, "payload": { "ok": true } })
                 };
-                if let Some(waiter) = state_clone.pending_cmds.lock().unwrap().remove(&id) {
+                if let Some(waiter) = state_clone.pending_cmds.lock_safe().remove(&id) {
                     let _ = waiter.send(reply);
                 }
             }
@@ -2967,7 +2969,7 @@ mod tests {
         let rescan_res = app.clone().oneshot(Request::builder().method("POST").uri(format!("/v1/hosts/{host_id}/rescan"))
             .header("authorization", format!("Bearer {owner_tok}")).body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(rescan_res.status(), StatusCode::OK);
-        assert_eq!(state.store.lock().unwrap().data.hosts[0].agents.len(), 1);
+        assert_eq!(state.store.lock_safe().data.hosts[0].agents.len(), 1);
 
         // ?lines=125 forwarded on /logs; collaborator gets 403
         let logs_res = app.clone().oneshot(Request::builder().uri(format!("/v1/hosts/{host_id}/logs?lines=125"))
@@ -2994,7 +2996,7 @@ mod tests {
             .body(Body::from(r#"{"path":"/work"}"#)).unwrap()).await.unwrap();
 
         {
-            let recorded = seen_cmds.lock().unwrap();
+            let recorded = seen_cmds.lock_safe();
             let logs_call = recorded.iter().find(|(c, _)| c == "host.logs").unwrap();
             assert_eq!(logs_call.1["lines"], 125);
             let browse_calls: Vec<&Value> = recorded.iter().filter(|(c, _)| c == "workspaces.browse").map(|(_, p)| p).collect();

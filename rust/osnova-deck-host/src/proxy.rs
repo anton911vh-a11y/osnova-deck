@@ -4,6 +4,7 @@ use http::{header::HeaderName, HeaderMap, HeaderValue, Method};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use crate::sync_util::LockExt;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
@@ -123,31 +124,31 @@ impl LocalProxy {
     }
 
     pub fn allow_port(&self, port: u16) {
-        self.allowed_ports.lock().unwrap().insert(port);
+        self.allowed_ports.lock_safe().insert(port);
     }
 
     pub fn disallow_port(&self, port: u16) {
-        self.allowed_ports.lock().unwrap().remove(&port);
+        self.allowed_ports.lock_safe().remove(&port);
     }
 
     pub fn list_allowed_ports(&self) -> Vec<u16> {
-        let mut ports: Vec<u16> = self.allowed_ports.lock().unwrap().iter().copied().collect();
+        let mut ports: Vec<u16> = self.allowed_ports.lock_safe().iter().copied().collect();
         ports.sort_unstable();
         ports
     }
 
     fn is_port_allowed(&self, port: u16) -> bool {
-        let guard = self.allowed_ports.lock().unwrap();
+        let guard = self.allowed_ports.lock_safe();
         // When no ports have been explicitly registered, deny all loopback proxy access.
         guard.contains(&port)
     }
 
     pub fn disconnect(&self) {
-        let http = std::mem::take(&mut *self.http_streams.lock().unwrap());
+        let http = std::mem::take(&mut *self.http_streams.lock_safe());
         for (_, pending) in http {
             let _ = pending.abort_tx.send(());
         }
-        let ws = std::mem::take(&mut *self.ws_streams.lock().unwrap());
+        let ws = std::mem::take(&mut *self.ws_streams.lock_safe());
         for (_, pending) in ws {
             let _ = pending.tx.send(Message::Close(None));
         }
@@ -162,7 +163,7 @@ impl LocalProxy {
                     frame.get("data").and_then(Value::as_str),
                 ) {
                     if let Ok(bytes) = B64.decode(data) {
-                        if let Some(pending) = self.http_streams.lock().unwrap().get(id) {
+                        if let Some(pending) = self.http_streams.lock_safe().get(id) {
                             let _ = pending.body_tx.send(bytes);
                         }
                     }
@@ -170,7 +171,7 @@ impl LocalProxy {
             }
             "http.end" => {
                 if let Some(id) = frame.get("streamId").and_then(Value::as_str) {
-                    if let Some(pending) = self.http_streams.lock().unwrap().get(id) {
+                    if let Some(pending) = self.http_streams.lock_safe().get(id) {
                         // Empty chunk signals end-of-body? Better: drop sender by taking only body_tx.
                         // Close stream cleanly in http task when channel closes on remove/end.
                         let _ = pending.body_tx.send(Vec::new());
@@ -179,7 +180,7 @@ impl LocalProxy {
             }
             "http.abort" => {
                 if let Some(id) = frame.get("streamId").and_then(Value::as_str) {
-                    if let Some(pending) = self.http_streams.lock().unwrap().remove(id) {
+                    if let Some(pending) = self.http_streams.lock_safe().remove(id) {
                         let _ = pending.abort_tx.send(());
                     }
                 }
@@ -197,7 +198,7 @@ impl LocalProxy {
                         } else {
                             Message::Text(String::from_utf8_lossy(&bytes).into_owned())
                         };
-                        if let Some(pending) = self.ws_streams.lock().unwrap().get(id) {
+                        if let Some(pending) = self.ws_streams.lock_safe().get(id) {
                             let _ = pending.tx.send(msg);
                         }
                     }
@@ -205,7 +206,7 @@ impl LocalProxy {
             }
             "ws.close" => {
                 if let Some(id) = frame.get("streamId").and_then(Value::as_str) {
-                    if let Some(pending) = self.ws_streams.lock().unwrap().remove(id) {
+                    if let Some(pending) = self.ws_streams.lock_safe().remove(id) {
                         let _ = pending.tx.send(Message::Close(None));
                     }
                 }
@@ -218,7 +219,7 @@ impl LocalProxy {
         let Some(stream_id) = frame.get("streamId").and_then(Value::as_str).map(str::to_string) else {
             return;
         };
-        if self.http_streams.lock().unwrap().contains_key(&stream_id) {
+        if self.http_streams.lock_safe().contains_key(&stream_id) {
             return;
         }
         let (port, path, raw_headers) = match parse_local_target(frame) {
@@ -239,7 +240,7 @@ impl LocalProxy {
 
         let (body_tx, mut body_rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let (abort_tx, mut abort_rx) = tokio::sync::oneshot::channel::<()>();
-        self.http_streams.lock().unwrap().insert(stream_id.clone(), HttpPending { body_tx, abort_tx });
+        self.http_streams.lock_safe().insert(stream_id.clone(), HttpPending { body_tx, abort_tx });
 
         let out = self.out.clone();
         let client = self.client.clone();
@@ -250,7 +251,7 @@ impl LocalProxy {
                 loop {
                     tokio::select! {
                         _ = &mut abort_rx => {
-                            streams.lock().unwrap().remove(&stream_id);
+                            streams.lock_safe().remove(&stream_id);
                             return;
                         }
                         chunk = body_rx.recv() => match chunk {
@@ -263,7 +264,7 @@ impl LocalProxy {
                                         "code": "body-too-large",
                                         "message": "Request body exceeds 100 MiB",
                                     }));
-                                    streams.lock().unwrap().remove(&stream_id);
+                                    streams.lock_safe().remove(&stream_id);
                                     return;
                                 }
                                 body_bytes.extend_from_slice(&b);
@@ -285,7 +286,7 @@ impl LocalProxy {
             }
             let resp = tokio::select! {
                 _ = &mut abort_rx => {
-                    streams.lock().unwrap().remove(&stream_id);
+                    streams.lock_safe().remove(&stream_id);
                     return;
                 }
                 r = req.send() => r,
@@ -338,7 +339,7 @@ impl LocalProxy {
                     }));
                 }
             }
-            streams.lock().unwrap().remove(&stream_id);
+            streams.lock_safe().remove(&stream_id);
         });
     }
 
@@ -346,7 +347,7 @@ impl LocalProxy {
         let Some(stream_id) = frame.get("streamId").and_then(Value::as_str).map(str::to_string) else {
             return;
         };
-        if self.ws_streams.lock().unwrap().contains_key(&stream_id) {
+        if self.ws_streams.lock_safe().contains_key(&stream_id) {
             return;
         }
         let (port, path, raw_headers) = match parse_local_target(frame) {
@@ -362,14 +363,14 @@ impl LocalProxy {
         }
         let url = format!("ws://127.0.0.1:{port}{path}");
         let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
-        self.ws_streams.lock().unwrap().insert(stream_id.clone(), WsPending { tx });
+        self.ws_streams.lock_safe().insert(stream_id.clone(), WsPending { tx });
 
         let out = self.out.clone();
         let streams = self.ws_streams.clone();
         tokio::spawn(async move {
             let Ok(mut req) = url.into_client_request() else {
                 send_json(&out, json!({ "type": "ws.close", "streamId": stream_id, "code": 1011, "reason": "Invalid WS URL" }));
-                streams.lock().unwrap().remove(&stream_id);
+                streams.lock_safe().remove(&stream_id);
                 return;
             };
             for (k, v) in raw_headers {
@@ -434,7 +435,7 @@ impl LocalProxy {
                     send_json(&out, json!({ "type": "ws.close", "streamId": stream_id, "code": 1011, "reason": err.to_string() }));
                 }
             }
-            streams.lock().unwrap().remove(&stream_id);
+            streams.lock_safe().remove(&stream_id);
         });
     }
 }

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use crate::sync_util::LockExt;
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::oneshot;
@@ -266,7 +267,7 @@ impl PrWatchManager {
             status: "watching".to_string(),
         };
         let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
-        self.entries.lock().unwrap().insert(
+        self.entries.lock_safe().insert(
             id.clone(),
             WatchEntry {
                 info: info.clone(),
@@ -305,7 +306,7 @@ impl PrWatchManager {
                                     if reason != last_wake_sig {
                                         last_wake_sig = reason.clone();
                                         wakes += 1;
-                                        if let Some(entry) = entries.lock().unwrap().get_mut(&wid) {
+                                        if let Some(entry) = entries.lock_safe().get_mut(&wid) {
                                             entry.info.wakes = wakes;
                                         }
                                         let fix_prompt = format!(
@@ -352,7 +353,7 @@ impl PrWatchManager {
                     }
                 }
             }
-            entries.lock().unwrap().remove(&wid);
+            entries.lock_safe().remove(&wid);
         });
 
         serde_json::to_value(info).map_err(|e| e.to_string())
@@ -370,7 +371,7 @@ impl PrWatchManager {
     }
 
     pub fn stop(&self, watch_id: &str) -> Result<Value, String> {
-        let Some(mut entry) = self.entries.lock().unwrap().remove(watch_id) else {
+        let Some(mut entry) = self.entries.lock_safe().remove(watch_id) else {
             return Err("PR watch not found".to_string());
         };
         if let Some(tx) = entry.stop_tx.take() {
@@ -380,7 +381,7 @@ impl PrWatchManager {
     }
 
     pub fn stop_all(&self) {
-        let all = std::mem::take(&mut *self.entries.lock().unwrap());
+        let all = std::mem::take(&mut *self.entries.lock_safe());
         for (_, mut e) in all {
             if let Some(tx) = e.stop_tx.take() {
                 let _ = tx.send(());
