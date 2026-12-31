@@ -175,6 +175,14 @@ npm ci
 npm run dev:relay
 ```
 
+Quick check that the Relay is up (expect `"ok":true`, `"name":"osnova-deck-relay"`, and the current `appVersion`):
+
+```bash
+curl -fsS http://127.0.0.1:8787/v1/healthz
+```
+
+If `curl` reports `Connection refused`, wait for the Relay to finish starting or check the first terminal for `npm ci` / port 8787 errors.
+
 In a second terminal at the repository root, run the following in Bash. It creates the first account (the Relay administrator) and prints a one-time host pairing code. Use a new password of at least 12 characters.
 
 ```bash

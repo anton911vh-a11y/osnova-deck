@@ -27,14 +27,17 @@ pub fn is_valid_task_id(id: &str) -> bool {
 }
 
 pub fn is_safe_name(name: &str) -> bool {
-    if name.is_empty() || name.len() > 128 || name == "." || name == ".." {
+    if name.is_empty() || name.chars().count() > 128 || name == "." || name == ".." {
         return false;
     }
-    if name.contains('/') || name.contains('\\') || name.contains('\0') {
-        return false;
+    let mut chars = name.chars();
+    // Match the Node safeName rule: the first character must be a letter/number,
+    // not a dot/underscore (which would hide the file or collide with _history/_drafts).
+    match chars.next() {
+        Some(first) if first.is_alphanumeric() => {}
+        _ => return false,
     }
-    name.chars()
-        .all(|c| c.is_alphanumeric() || c == '.' || c == '_' || c == '-' || c == ' ')
+    chars.all(|c| c.is_alphanumeric() || c == '.' || c == '_' || c == '-' || c == ' ')
 }
 
 fn write_json_atomic(path: &Path, value: &Value) -> Result<(), String> {
@@ -414,39 +417,83 @@ impl RoomSpace {
 
     fn next_task_id(&self) -> String {
         let mut max_num: u64 = 0;
+        let mut taken = std::collections::HashSet::new();
         if let Ok(rd) = fs::read_dir(self.root.join("tasks")) {
             for entry in rd.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                if let Some(stem) = name.strip_prefix("rtask-").and_then(|s| s.strip_suffix(".json")) {
-                    if let Ok(n) = stem.parse::<u64>() {
-                        if n > max_num {
-                            max_num = n;
-                        }
+                let Some(stem) = name.strip_suffix(".json").and_then(|s| s.strip_prefix("rtask-")) else {
+                    continue;
+                };
+                if stem.len() != 6 || !stem.bytes().all(|b| b.is_ascii_digit()) {
+                    continue;
+                }
+                if let Ok(n) = stem.parse::<u64>() {
+                    taken.insert(n);
+                    if n > max_num {
+                        max_num = n;
                     }
                 }
             }
         }
-        format!("rtask-{:06}", max_num + 1)
+        // Match Node nextTaskId: wrap 999999 -> 000001 and skip occupied ids.
+        let mut next = (max_num + 1) % 1_000_000;
+        if next == 0 {
+            next = 1;
+        }
+        loop {
+            if !taken.contains(&next) {
+                return format!("rtask-{next:06}");
+            }
+            next = (next + 1) % 1_000_000;
+            if next == 0 {
+                next = 1;
+            }
+        }
     }
 
     fn list_tasks(&self) -> Vec<Value> {
-        let mut out = Vec::new();
+        let mut tasks: Vec<(String, Value)> = Vec::new();
         if let Ok(rd) = fs::read_dir(self.root.join("tasks")) {
             for entry in rd.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with("rtask-") && name.ends_with(".json") {
-                    if let Some(v) = read_json(&entry.path()) {
-                        out.push(v);
-                    }
+                // Only task metadata files; tasks/rtask-NNNNNN.result.json is a result, not a task.
+                let Some(id) = name.strip_suffix(".json") else {
+                    continue;
+                };
+                if !is_valid_task_id(id) {
+                    continue;
+                }
+                if let Some(v) = read_json(&entry.path()) {
+                    tasks.push((id.to_string(), v));
                 }
             }
         }
-        out.sort_by(|a, b| {
-            a.get("createdAt")
-                .and_then(Value::as_u64)
-                .unwrap_or(0)
-                .cmp(&b.get("createdAt").and_then(Value::as_u64).unwrap_or(0))
+        // Node listTasks returns queue.jsonl order; follow it when present, then append
+        // any task files not represented in the queue, sorted deterministically.
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        if let Ok(text) = fs::read_to_string(self.root.join("tasks").join("queue.jsonl")) {
+            for line in text.lines() {
+                let Ok(value) = serde_json::from_str::<Value>(line) else {
+                    continue;
+                };
+                let Some(id) = value.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                if !is_valid_task_id(id) || !seen.insert(id.to_string()) {
+                    continue;
+                }
+                if let Some(pos) = tasks.iter().position(|(tid, _)| tid == id) {
+                    out.push(tasks.remove(pos).1);
+                }
+            }
+        }
+        tasks.sort_by(|a, b| {
+            let a_created = a.1.get("createdAt").and_then(Value::as_u64).unwrap_or(0);
+            let b_created = b.1.get("createdAt").and_then(Value::as_u64).unwrap_or(0);
+            a_created.cmp(&b_created).then_with(|| a.0.cmp(&b.0))
         });
+        out.extend(tasks.into_iter().map(|(_, value)| value));
         out
     }
 
@@ -507,6 +554,50 @@ mod tests {
         assert!(is_safe_name("notes-v1.md"));
         assert!(is_valid_task_id("rtask-000001"));
         assert!(!is_valid_task_id("rtask-12"));
+    }
+
+    #[test]
+    fn task_ids_wrap_skip_occupied_and_ignore_result_files() {
+        let tmp = std::env::temp_dir().join(format!("ad_room_ids_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let space = RoomSpace::open(&tmp, "room_ids").unwrap();
+        let tasks = tmp.join("shared/rooms/room_ids/tasks");
+        fs::create_dir_all(&tasks).unwrap();
+        fs::write(tasks.join("rtask-999999.json"), r#"{"id":"rtask-999999"}"#).unwrap();
+        fs::write(tasks.join("rtask-000001.json"), r#"{"id":"rtask-000001"}"#).unwrap();
+        fs::write(tasks.join("rtask-000002.result.json"), r#"{"taskId":"rtask-000002"}"#).unwrap();
+        let id = space.next_task_id();
+        assert_eq!(id, "rtask-000002");
+        assert!(is_valid_task_id(&id));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn list_tasks_skips_result_files_and_follows_queue_order() {
+        let tmp = std::env::temp_dir().join(format!("ad_room_list_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let space = RoomSpace::open(&tmp, "room_list").unwrap();
+        let tasks = tmp.join("shared/rooms/room_list/tasks");
+        fs::create_dir_all(&tasks).unwrap();
+        fs::write(tasks.join("rtask-000001.json"), r#"{"id":"rtask-000001","createdAt":30}"#).unwrap();
+        fs::write(tasks.join("rtask-000002.json"), r#"{"id":"rtask-000002","createdAt":20}"#).unwrap();
+        fs::write(tasks.join("rtask-000001.result.json"), r#"{"taskId":"rtask-000001","status":"done"}"#).unwrap();
+        fs::write(tasks.join("queue.jsonl"), "{\"id\":\"rtask-000002\"}\n{\"id\":\"rtask-000001\"}\n").unwrap();
+        let list = space.list_tasks();
+        let ids: Vec<&str> = list.iter().filter_map(|v| v.get("id").and_then(Value::as_str)).collect();
+        assert_eq!(ids, vec!["rtask-000002", "rtask-000001"]);
+        assert!(!list.iter().any(|v| v.get("taskId").is_some()));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn safe_name_rejects_hidden_and_underscore_prefixes() {
+        assert!(is_safe_name("notes.md"));
+        assert!(is_safe_name("План работ.md"));
+        assert!(!is_safe_name(".hidden.md"));
+        assert!(!is_safe_name("_history"));
+        assert!(!is_safe_name("_drafts"));
+        assert!(!is_safe_name(" leading.md"));
     }
 
     #[test]
