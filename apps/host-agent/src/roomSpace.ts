@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { basename, join, resolve, sep } from "node:path";
 import {
@@ -448,13 +448,15 @@ export class RoomSpace {
   }
 
   /** Опубликовать знание: черновик → rename в knowledge/, обновить index. */
-  async publishKnowledge(payload: Record<string, unknown>): Promise<{ file: string; source: string; title: string; bytes: number }> {
+  async publishKnowledge(payload: Record<string, unknown>): Promise<{ file: string; source: string; title: string; bytes: number; version: number; sha256: string }> {
     return this.serialize(async () => {
       const filename = safeName(string(payload.filename, "filename"), "filename");
       if (filename === "index.json") throw new HostError("bad-request", "Invalid filename");
       const source = safeName(optionalString(payload.source, "source") ?? "system", "source");
+      const actorId = optionalString(payload.actorId, "actorId") ?? source;
       const content = string(payload.content ?? "", "content", true);
       const explicitTitle = optionalString(payload.title, "title");
+      const taskId = optionalString(payload.taskId, "taskId");
       const knowledgeRoot = resolve(this.root, "knowledge");
       const draftDir = resolve(knowledgeRoot, "_drafts", source);
       const targetPath = resolve(knowledgeRoot, filename);
@@ -463,26 +465,74 @@ export class RoomSpace {
       }
       await this.ensure();
       await mkdir(draftDir, { recursive: true });
-      await writeFile(join(draftDir, filename), content, "utf8");
-      await rename(join(draftDir, filename), targetPath);
+      let previousText: string | undefined;
+      try { previousText = await readFile(targetPath, "utf8"); } catch { previousText = undefined; }
       const { title, preview, bytes } = extractTitleAndPreview(filename, content, explicitTitle);
+      const sha256 = createHash("sha256").update(content, "utf8").digest("hex");
       const idx = (await this.readJson<{ entries: Array<Record<string, unknown>> }>(this.path("knowledge", "index.json"))) ?? { entries: [] };
-      const entry: RoomKnowledgeEntry = {
-        id: `kb-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      const existingIndex = idx.entries.findIndex(e => e.path === `knowledge/${filename}`);
+      const previousEntry = existingIndex >= 0 ? idx.entries[existingIndex] : undefined;
+      const historyRoot = resolve(knowledgeRoot, "_history");
+      const historyIndexPath = join(historyRoot, "index.json");
+      const history = (await this.readJson<{ entries: Array<Record<string, unknown>> }>(historyIndexPath)) ?? { entries: [] };
+      if (!Array.isArray(history.entries)) history.entries = [];
+      let historyEntry = history.entries.find(entry => entry.filename === filename);
+      if (!historyEntry) {
+        historyEntry = { filename, versions: [] };
+        history.entries.push(historyEntry);
+      }
+      const versions = Array.isArray(historyEntry.versions) ? historyEntry.versions as Array<Record<string, unknown>> : [];
+      historyEntry.versions = versions;
+      const latestVersion = versions.reduce((max, version) => Math.max(max, typeof version.version === "number" ? version.version : 0), 0);
+      const previousVersion = typeof previousEntry?.version === "number"
+        ? previousEntry.version
+        : (previousText !== undefined ? (latestVersion || 1) : latestVersion);
+      const nextVersion = previousVersion + 1;
+      const archiveVersion = async (version: number, text: string, meta: Record<string, unknown>) => {
+        if (version < 1 || versions.some(entry => entry.version === version)) return;
+        const dir = join(historyRoot, filename);
+        await mkdir(dir, { recursive: true });
+        await writeFile(join(dir, `${version}-${Date.now()}.md`), text, { mode: 0o600 });
+        versions.push({ version, ...meta });
+      };
+      if (previousText !== undefined) {
+        const previousActor = typeof previousEntry?.actorId === "string" ? previousEntry.actorId : source;
+        await archiveVersion(previousVersion, previousText, {
+          sha256: createHash("sha256").update(previousText, "utf8").digest("hex"),
+          bytes: Buffer.byteLength(previousText, "utf8"),
+          actorId: previousActor,
+          source: typeof previousEntry?.source === "string" ? previousEntry.source : source,
+          updatedAt: typeof previousEntry?.updatedAt === "number" ? previousEntry.updatedAt : Date.now(),
+          ...(typeof previousEntry?.taskId === "string" ? { taskId: previousEntry.taskId } : {}),
+        });
+      }
+      const now = Date.now();
+      await archiveVersion(nextVersion, content, {
+        sha256, bytes, actorId, source, updatedAt: now, ...(taskId ? { taskId } : {}),
+      });
+      await mkdir(historyRoot, { recursive: true });
+      await this.writeJsonAtomic(historyIndexPath, history);
+      const entry: RoomKnowledgeEntry & Record<string, unknown> = {
+        id: typeof previousEntry?.id === "string" ? previousEntry.id : `kb-${now}-${Math.floor(Math.random() * 1000)}`,
         path: `knowledge/${filename}`,
         filename,
-        updatedAt: Date.now(),
+        updatedAt: now,
         source,
         title,
         preview,
         bytes,
+        version: nextVersion,
+        sha256,
+        actorId,
+        ...(taskId ? { taskId } : {}),
       };
-      const existing = idx.entries.findIndex(e => e.path === `knowledge/${filename}`);
-      if (existing >= 0) idx.entries[existing] = entry as unknown as Record<string, unknown>;
+      if (existingIndex >= 0) idx.entries[existingIndex] = entry as unknown as Record<string, unknown>;
       else idx.entries.push(entry as unknown as Record<string, unknown>);
       await this.writeJsonAtomic(this.path("knowledge", "index.json"), idx);
-      await this.appendEvent("knowledge.published", source, undefined, { filename, title, bytes });
-      return { file: filename, source, title, bytes };
+      await writeFile(join(draftDir, filename), content, "utf8");
+      await rename(join(draftDir, filename), targetPath);
+      await this.appendEvent("knowledge.published", actorId, undefined, { filename, title, bytes, version: nextVersion, sha256 });
+      return { file: filename, source, title, bytes, version: nextVersion, sha256 };
     });
   }
 
@@ -517,6 +567,11 @@ export class RoomSpace {
         ...(title ? { title } : {}),
         ...(preview !== undefined ? { preview } : {}),
         ...(bytes !== undefined ? { bytes } : {}),
+        ...(typeof raw.version === "number" ? { version: raw.version } : {}),
+        ...(typeof raw.sha256 === "string" ? { sha256: raw.sha256 } : {}),
+        ...(typeof raw.actorId === "string" ? { actorId: raw.actorId } : {}),
+        ...(Array.isArray(raw.tags) ? { tags: raw.tags.filter((tag): tag is string => typeof tag === "string") } : {}),
+        ...(typeof raw.taskId === "string" ? { taskId: raw.taskId } : {}),
       });
     }
     return out.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
@@ -546,6 +601,9 @@ export class RoomSpace {
       content,
       bytes: meta.bytes,
       title: meta.title,
+      ...(typeof existing?.version === "number" ? { version: existing.version } : {}),
+      ...(typeof existing?.sha256 === "string" ? { sha256: existing.sha256 } : {}),
+      ...(typeof existing?.actorId === "string" ? { actorId: existing.actorId } : {}),
     };
   }
 

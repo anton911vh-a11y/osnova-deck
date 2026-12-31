@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -173,4 +173,22 @@ it("serves a conservative legacy manifest and persists validated policy updates"
   await expect(space.setManifest({ manifestPatch: { unknown: true }, expectedVersion: 1 }))
     .rejects.toMatchObject({ code: "bad-request" });
   expect((await space.getManifest()).manifest.version).toBe(1);
+});
+
+it("records minimal knowledge provenance and _history on every publish", async () => {
+  const space = new RoomSpace(home, "room_history");
+  const first = await space.publishKnowledge({ filename: "plan.md", source: "alice", content: "first version" });
+  expect(first).toMatchObject({ version: 1 });
+  expect(first.sha256).toMatch(/^[a-f0-9]{64}$/);
+  const second = await space.publishKnowledge({ filename: "plan.md", source: "bob", actorId: "agent:h1:bob", content: "second version" });
+  expect(second.version).toBe(2);
+  const listed = (await space.listKnowledge()).find(entry => entry.filename === "plan.md");
+  expect(listed).toMatchObject({ version: 2, actorId: "agent:h1:bob", sha256: second.sha256, source: "bob" });
+  const historyIndex = JSON.parse(await readFile(join(home, "shared", "rooms", "room_history", "knowledge", "_history", "index.json"), "utf8"));
+  expect(historyIndex.entries[0].versions).toHaveLength(2);
+  expect(historyIndex.entries[0].versions[0]).toMatchObject({ version: 1, actorId: "alice" });
+  expect(historyIndex.entries[0].versions[1]).toMatchObject({ version: 2, actorId: "agent:h1:bob" });
+  const archived = await readdir(join(home, "shared", "rooms", "room_history", "knowledge", "_history", "plan.md"));
+  expect(archived).toHaveLength(2);
+  expect(await readFile(join(home, "shared", "rooms", "room_history", "knowledge", "_drafts", "bob", "plan.md"), "utf8").catch(() => "")).toBe("");
 });

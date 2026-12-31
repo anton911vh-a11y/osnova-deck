@@ -687,6 +687,11 @@ export interface RoomKnowledgeEntry {
   title?: string;
   preview?: string;
   bytes?: number;
+  version?: number;
+  sha256?: string;
+  actorId?: string;
+  tags?: string[];
+  taskId?: string;
 }
 
 export interface RoomKnowledgeDocument {
@@ -697,6 +702,9 @@ export interface RoomKnowledgeDocument {
   content: string;
   bytes: number;
   title?: string;
+  version?: number;
+  sha256?: string;
+  actorId?: string;
 }
 
 export interface RoomMessage {
