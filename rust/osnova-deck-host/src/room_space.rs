@@ -37,6 +37,13 @@ pub fn is_safe_name(name: &str) -> bool {
         Some(first) if first.is_alphanumeric() => {}
         _ => return false,
     }
+    if name.ends_with('.') || name.ends_with(' ') {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9") {
+        return false;
+    }
     chars.all(|c| c.is_alphanumeric() || c == '.' || c == '_' || c == '-' || c == ' ')
 }
 
@@ -58,6 +65,58 @@ fn read_json(path: &Path) -> Option<Value> {
 
 pub struct RoomSpace {
     root: PathBuf,
+    room_id: String,
+}
+
+fn manifest_policy() -> Value {
+    json!({
+        "reviewMode": "off",
+        "allowSameHarnessReview": false,
+        "allowOwnerConflictOverride": false,
+        "requireSecondOwnerForConflictOverride": true
+    })
+}
+
+fn manifest_features() -> Value {
+    json!({
+        "review": false,
+        "knowledgeVersions": false,
+        "dependencies": false,
+        "writeScopes": false,
+        "artifacts": false,
+        "capabilityAuth": false
+    })
+}
+
+fn manifest_limits() -> Value {
+    json!({
+        "maxKnowledgeChars": 512000,
+        "maxKnowledgeBytes": 2097152,
+        "maxTaskPromptChars": 512000,
+        "maxReviewPromptChars": 120000,
+        "maxReviewPackageBytes": 196608,
+        "maxBundleBytes": 196608,
+        "maxArtifactParts": 4,
+        "maxRawBytes": 131072,
+        "maxReportBytes": 65536,
+        "maxLogBytes": 131072,
+        "maxDiffBytes": 131072,
+        "maxArtifactBytes": 262144,
+        "maxReviewOutputChars": 24000,
+        "maxSummaryChars": 8000,
+        "maxLogChars": 20000,
+        "maxAcceptanceCriteria": 20,
+        "maxRounds": 2,
+        "maxSubtaskCount": 32
+    })
+}
+
+fn legacy_manifest(room_id: &str) -> Value {
+    json!({
+        "schemaVersion": 1, "protocolMin": 1, "roomId": room_id, "version": 0,
+        "createdAt": 0, "updatedAt": 0,
+        "policy": manifest_policy(), "features": manifest_features(), "limits": manifest_limits()
+    })
 }
 
 impl RoomSpace {
@@ -67,6 +126,7 @@ impl RoomSpace {
         }
         Ok(Self {
             root: home.join("shared").join("rooms").join(room_id),
+            room_id: room_id.to_string(),
         })
     }
 
@@ -75,6 +135,117 @@ impl RoomSpace {
             fs::create_dir_all(self.root.join(sub)).map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+
+    fn get_manifest(&self) -> Result<Value, (&'static str, String)> {
+        let stored = read_json(&self.root.join("manifest.json"));
+        match stored {
+            Some(m) if m.get("version").and_then(Value::as_u64).is_some() => {
+                Ok(json!({ "manifest": m, "exists": true }))
+            }
+            _ => Ok(json!({ "manifest": legacy_manifest(&self.room_id), "exists": false })),
+        }
+    }
+
+    fn set_manifest(&self, payload: &Value) -> Result<Value, (&'static str, String)> {
+        let current = self.get_manifest()?;
+        let mut base = current["manifest"].clone();
+        let expected = payload.get("expectedVersion").and_then(Value::as_u64)
+            .ok_or(("bad-request", "expectedVersion is required".to_string()))?;
+        if expected != base.get("version").and_then(Value::as_u64).unwrap_or(0) {
+            return Err(("conflict", "manifest version conflict".to_string()));
+        }
+        let empty = json!({});
+        let patch = payload.get("manifestPatch").or_else(|| payload.get("patch")).unwrap_or(&empty);
+        let patch_obj = patch.as_object().ok_or(("bad-request", "manifestPatch must be an object".to_string()))?;
+        for section in patch_obj.keys() {
+            if !["policy", "features", "limits"].contains(&section.as_str()) {
+                return Err(("bad-request", format!("Unknown manifest section: {section}")));
+            }
+        }
+        if let Some(policy_patch) = patch_obj.get("policy") {
+            let obj = policy_patch.as_object().ok_or(("bad-request", "policy must be an object".to_string()))?;
+            for (key, value) in obj {
+                match key.as_str() {
+                    "reviewMode" => {
+                        if !["off", "advisory", "required"].contains(&value.as_str().unwrap_or("")) {
+                            return Err(("bad-request", "Invalid reviewMode".to_string()));
+                        }
+                    }
+                    "allowSameHarnessReview" | "allowOwnerConflictOverride" | "requireSecondOwnerForConflictOverride" => {
+                        if !value.is_boolean() { return Err(("bad-request", format!("Invalid policy field: {key}"))); }
+                    }
+                    _ => return Err(("bad-request", format!("Unknown policy field: {key}"))),
+                }
+            }
+            for (key, value) in obj { base["policy"][key] = value.clone(); }
+        }
+        if let Some(features_patch) = patch_obj.get("features") {
+            let obj = features_patch.as_object().ok_or(("bad-request", "features must be an object".to_string()))?;
+            for (key, value) in obj {
+                if !manifest_features().get(key).is_some() { return Err(("bad-request", format!("Unknown feature: {key}"))); }
+                if !value.is_boolean() { return Err(("bad-request", format!("Invalid feature: {key}"))); }
+                if value.as_bool() == Some(true) {
+                    // Only features implemented by this host may be enabled (currently none).
+                    return Err(("conflict", format!("Host does not support feature: {key}")));
+                }
+            }
+            for (key, value) in obj { base["features"][key] = value.clone(); }
+        }
+        if let Some(limits_patch) = patch_obj.get("limits") {
+            let obj = limits_patch.as_object().ok_or(("bad-request", "limits must be an object".to_string()))?;
+            for (key, value) in obj {
+                if manifest_limits().get(key).is_none() { return Err(("bad-request", format!("Unknown limit: {key}"))); }
+                if value.as_u64().map(|n| n >= 1) != Some(true) { return Err(("bad-request", format!("Invalid limit: {key}"))); }
+            }
+            for (key, value) in obj { base["limits"][key] = value.clone(); }
+            let rounds = base["limits"]["maxRounds"].as_u64().unwrap_or(0);
+            if !(1..=5).contains(&rounds) { return Err(("bad-request", "maxRounds must be between 1 and 5".to_string())); }
+        }
+        if base["policy"]["reviewMode"].as_str().unwrap_or("off") != "off" && base["features"]["review"].as_bool() != Some(true) {
+            return Err(("conflict", "reviewMode requires the review feature".to_string()));
+        }
+        if current["exists"].as_bool() != Some(true) {
+            base["schemaVersion"] = json!(2);
+            base["protocolMin"] = json!(2);
+            base["roomId"] = json!(self.room_id);
+            base["createdAt"] = json!(now_ms());
+        }
+        let next_version = base.get("version").and_then(Value::as_u64).unwrap_or(0) + 1;
+        base["version"] = json!(next_version);
+        base["updatedAt"] = json!(now_ms());
+        write_json_atomic(&self.root.join("manifest.json"), &base).map_err(|e| ("internal", e))?;
+        let actor = payload.get("actorId").and_then(Value::as_str).unwrap_or("system");
+        self.append_event("policy.updated", actor, None, json!({
+            "version": next_version, "policy": base["policy"], "features": base["features"], "limits": base["limits"]
+        }));
+        Ok(json!({ "manifest": base }))
+    }
+
+    fn queue_path(&self) -> PathBuf {
+        self.root.join("tasks").join("queue.jsonl")
+    }
+
+    /// Mirror Node upsertQueue: update the matching queue.jsonl row or append a new one.
+    fn upsert_queue(&self, task: &Value) {
+        let Some(id) = task.get("id").and_then(Value::as_str) else { return; };
+        let path = self.queue_path();
+        let mut rows: Vec<Value> = fs::read_to_string(&path)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .collect();
+        if let Some(pos) = rows.iter().position(|row| row.get("id").and_then(Value::as_str) == Some(id)) {
+            rows[pos] = task.clone();
+        } else {
+            rows.push(task.clone());
+        }
+        let mut body = rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+        if !body.is_empty() { body.push('\n'); }
+        let tmp = path.with_extension(format!("jsonl.tmp.{}", now_ms()));
+        if fs::write(&tmp, body).is_ok() {
+            let _ = fs::rename(&tmp, &path);
+        }
     }
 
     fn append_event(&self, event_type: &str, agent: &str, task_id: Option<&str>, payload: Value) {
@@ -225,6 +396,7 @@ impl RoomSpace {
                 }
                 write_json_atomic(&self.root.join("tasks").join(format!("{id}.json")), &task)
                     .map_err(|e| ("internal", e))?;
+                self.upsert_queue(&task);
                 self.append_event("task.created", "system", Some(&id), json!({ "title": title }));
                 Ok(json!({
                     "taskId": id,
@@ -274,6 +446,7 @@ impl RoomSpace {
                     task["startedAt"] = json!(now_ms());
                 }
                 write_json_atomic(&path, &task).map_err(|e| ("internal", e))?;
+                self.upsert_queue(&task);
                 self.append_event("task.claimed", holder, Some(id), json!({ "attempts": attempts, "assignee": holder }));
                 Ok(json!({ "ok": true, "taskId": id, "attempts": attempts, "status": "in_progress" }))
             }
@@ -304,6 +477,7 @@ impl RoomSpace {
                     task["assigneeName"] = json!(name);
                 }
                 write_json_atomic(&path, &task).map_err(|e| ("internal", e))?;
+                self.upsert_queue(&task);
                 self.release_lock(&format!("task-{id}"));
                 self.append_event(if status == "cancelled" { "task.cancelled" } else { "task.done" }, "system", Some(id), json!({ "outcome": outcome }));
                 Ok(json!({ "ok": true, "taskId": id, "status": status }))
@@ -330,6 +504,7 @@ impl RoomSpace {
                     task["assigneeName"] = json!(name);
                 }
                 write_json_atomic(&path, &task).map_err(|e| ("internal", e))?;
+                self.upsert_queue(&task);
                 self.release_lock(&format!("task-{id}"));
                 self.append_event("task.cancelled", "system", Some(id), json!({ "summary": summary }));
                 Ok(json!({ "ok": true, "taskId": id, "status": "cancelled" }))
@@ -411,6 +586,8 @@ impl RoomSpace {
                 let events = self.read_jsonl(&self.root.join("events/events.jsonl"), limit);
                 Ok(json!({ "events": events }))
             }
+            "rooms.manifest.get" => self.get_manifest(),
+            "rooms.manifest.set" => self.set_manifest(&payload),
             _ => Err(("bad-request", format!("Unknown room command: {cmd}"))),
         }
     }
@@ -598,6 +775,11 @@ mod tests {
         assert!(!is_safe_name("_history"));
         assert!(!is_safe_name("_drafts"));
         assert!(!is_safe_name(" leading.md"));
+        assert!(!is_safe_name("CON.md"));
+        assert!(!is_safe_name("com1"));
+        assert!(!is_safe_name("trailing."));
+        assert!(!is_safe_name("trailing "));
+        assert!(is_safe_name("console.md"));
     }
 
     #[test]
@@ -663,4 +845,55 @@ mod tests {
 
         let _ = fs::remove_dir_all(&tmp);
     }
+    #[test]
+    fn manifest_policy_roundtrip_and_validation() {
+        let tmp = std::env::temp_dir().join(format!("ad_room_manifest_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let space = RoomSpace::open(&tmp, "room_manifest").unwrap();
+        let legacy = space.dispatch("rooms.manifest.get", &json!({})).unwrap();
+        assert_eq!(legacy["exists"], json!(false));
+        assert_eq!(legacy["manifest"]["version"], json!(0));
+        let saved = space.dispatch("rooms.manifest.set", &json!({
+            "manifestPatch": { "policy": { "allowSameHarnessReview": true }, "limits": { "maxRounds": 3 } },
+            "expectedVersion": 0, "opId": "op-manifest-1"
+        })).unwrap();
+        assert_eq!(saved["manifest"]["version"], json!(1));
+        assert_eq!(saved["manifest"]["schemaVersion"], json!(2));
+        assert_eq!(saved["manifest"]["policy"]["allowSameHarnessReview"], json!(true));
+        assert_eq!(saved["manifest"]["limits"]["maxRounds"], json!(3));
+        assert!(space.dispatch("rooms.manifest.set", &json!({ "manifestPatch": {}, "expectedVersion": 0 })).is_err());
+        assert!(space.dispatch("rooms.manifest.set", &json!({ "manifestPatch": { "features": { "review": true } }, "expectedVersion": 1 })).is_err());
+        assert!(space.dispatch("rooms.manifest.set", &json!({ "manifestPatch": { "limits": { "maxRounds": 99 } }, "expectedVersion": 1 })).is_err());
+        let stored = space.dispatch("rooms.manifest.get", &json!({})).unwrap();
+        assert_eq!(stored["exists"], json!(true));
+        assert_eq!(stored["manifest"]["version"], json!(1));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn task_queue_mirrors_lifecycle() {
+        let tmp = std::env::temp_dir().join(format!("ad_room_queue_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let space = RoomSpace::open(&tmp, "room_queue").unwrap();
+        let queue_path = tmp.join("shared/rooms/room_queue/tasks/queue.jsonl");
+        let read_queue = || -> Vec<Value> {
+            fs::read_to_string(&queue_path).unwrap_or_default().lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok()).collect()
+        };
+        let created = space.dispatch("rooms.tasks.create", &json!({ "title": "Queue me" })).unwrap();
+        let tid = created["taskId"].as_str().unwrap().to_string();
+        let rows = read_queue();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["status"], json!("open"));
+        assert_eq!(rows[0]["id"], json!(tid));
+        space.dispatch("rooms.tasks.claim", &json!({ "taskId": tid, "agentId": "codex" })).unwrap();
+        assert_eq!(read_queue()[0]["status"], json!("in_progress"));
+        assert_eq!(read_queue()[0]["attempts"], json!(1));
+        space.dispatch("rooms.tasks.finish", &json!({ "taskId": tid, "outcome": "done" })).unwrap();
+        assert_eq!(read_queue()[0]["status"], json!("done"));
+        let listed = space.dispatch("rooms.tasks.list", &json!({})).unwrap();
+        assert_eq!(listed["tasks"].as_array().unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
 }

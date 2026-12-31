@@ -58,8 +58,14 @@ function clampLimit(raw: unknown, fallback: number, max: number): number {
   return Math.max(1, Math.min(max, Math.trunc(n)));
 }
 
+const WINDOWS_RESERVED_NAME = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+
 function safeName(value: string, field: string): string {
   if (!SAFE_NAME_PATTERN.test(value) || value === "." || value === ".." || basename(value) !== value) {
+    throw new HostError("bad-request", `Invalid ${field}`);
+  }
+  if (value.normalize("NFC") !== value) throw new HostError("bad-request", `Invalid ${field}`);
+  if (WINDOWS_RESERVED_NAME.test(value.split(".")[0]) || /[. ]$/.test(value)) {
     throw new HostError("bad-request", `Invalid ${field}`);
   }
   return value;

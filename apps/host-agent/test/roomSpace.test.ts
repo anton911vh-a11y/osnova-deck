@@ -210,3 +210,11 @@ it("assigns room event seq/eventId and makes mutations idempotent by opId", asyn
   const latest = await space.listEvents({ limit: 1 });
   expect(latest.map(event => event.seq)).toEqual([2]);
 });
+
+it("rejects Windows-reserved, trailing-dot and non-NFC knowledge names", async () => {
+  const space = new RoomSpace(home, "room_names");
+  for (const filename of ["CON.md", "con", "NUL.txt", "COM1.log", "name.", "name ", "e\u0301.md"]) {
+    await expect(space.publishKnowledge({ filename, content: "x" })).rejects.toMatchObject({ code: "bad-request" });
+  }
+  await expect(space.publishKnowledge({ filename: "конспект.md", content: "x" })).resolves.toMatchObject({ version: 1 });
+});
