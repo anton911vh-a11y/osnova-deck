@@ -285,3 +285,36 @@ it("manages execution leases with heartbeat, release and sweep", async () => {
   expect(after?.status).toBe("open");
   expect(after?.lease).toBeNull();
 });
+
+it("stores bounded artifacts and submits a task result with lease validation", async () => {
+  const space = new RoomSpace(home, "room_submit");
+  const created = await space.createTask({ title: "Submit me", prompt: "Do the work" });
+  const id = created.taskId;
+  const claimed = await space.claimTask({ taskId: id, agentId: "agent:h1:a" });
+  const leaseId = String(claimed.lease?.id);
+
+  await expect(space.storeArtifact({ taskId: id, name: "../escape.txt", kind: "report", content: "x" }))
+    .rejects.toMatchObject({ code: "bad-request" });
+  const artifact = await space.storeArtifact({ taskId: id, name: "report.md", kind: "report", content: "# Report\nDone." });
+  expect(artifact).toMatchObject({ path: `artifacts/${id}/report.md`, bytes: 14, truncated: false });
+  const read = await space.readArtifact({ path: artifact.path });
+  expect(read).toMatchObject({ content: "# Report\nDone.", sha256: artifact.sha256 });
+  await expect(space.storeArtifact({ taskId: id, name: "huge.log", kind: "report", content: "x".repeat(70_000) }))
+    .rejects.toMatchObject({ code: "payload-too-large" });
+
+  await expect(space.submitTask({ taskId: id, leaseId: "lease-wrong", result: { summary: "no" } }))
+    .rejects.toMatchObject({ code: "conflict" });
+  const submitted = await space.submitTask({
+    taskId: id, leaseId, agentId: "agent:h1:a", runReceiptId: "rcpt-test-1",
+    result: { summary: "Done", artifacts: [artifact], authors: ["agent:h1:a"] },
+  });
+  expect(submitted).toMatchObject({ ok: true, status: "done", resultVersion: 1 });
+  const task = await space.getTask({ taskId: id });
+  expect(task?.status).toBe("done");
+  expect(task?.lease).toBeNull();
+  expect(task?.result).toMatchObject({ path: `tasks/${id}.result.json`, version: 1 });
+  const resultFile = JSON.parse(await readFile(join(home, "shared", "rooms", "room_submit", "tasks", `${id}.result.json`), "utf8"));
+  expect(resultFile).toMatchObject({ summary: "Done", version: 1, producedBy: "agent:h1:a", runReceiptId: "rcpt-test-1" });
+  await expect(space.submitTask({ taskId: id, result: { summary: "again" } })).rejects.toMatchObject({ code: "conflict" });
+  await expect(stat(join(home, "shared", "rooms", "room_submit", "locks", `task-${id}.lock`))).rejects.toThrow();
+});

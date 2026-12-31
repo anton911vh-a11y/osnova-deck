@@ -12,6 +12,13 @@ const TTL_LOCK = 300_000;
 const MIN_LEASE_MS = 30_000;
 const MAX_LEASE_MS = 1_800_000;
 const DEFAULT_LEASE_MS = 300_000;
+const ARTIFACT_LIMITS: Record<string, number> = {
+  log: 131_072,
+  report: 65_536,
+  raw: 131_072,
+  bundle: 196_608,
+  "bundle-part": 196_608,
+};
 const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const TASK_ID_PATTERN = /^rtask-\d{6}$/;
 const SAFE_NAME_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N}._ -]{0,127}$/u;
@@ -642,6 +649,149 @@ export class RoomSpace {
     });
   }
 
+  private artifactPath(taskId: string, name: string): string {
+    const safe = safeName(name, "name");
+    const target = resolve(this.root, "artifacts", taskId, safe);
+    const root = resolve(this.root, "artifacts") + sep;
+    if (!target.startsWith(root)) throw new HostError("bad-request", "Invalid artifact path");
+    return target;
+  }
+
+  /** Store a bounded text artifact for a task (log|report|raw|bundle|bundle-part). */
+  async storeArtifact(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.serialize(async () => {
+      await this.ensure();
+      const taskId = assertTaskId(string(payload.taskId, "taskId"));
+      const name = safeName(string(payload.name, "name"), "name");
+      const kind = string(payload.kind ?? "report", "kind");
+      const limit = ARTIFACT_LIMITS[kind];
+      if (!limit) throw new HostError("bad-request", "Unsupported artifact kind");
+      let content = string(payload.content ?? "", "content", true);
+      const originalBytes = Buffer.byteLength(content, "utf8");
+      let bytes = originalBytes;
+      let truncated = payload.truncated === true;
+      if (bytes > limit) {
+        if (kind === "log" || kind === "raw") {
+          content = Buffer.from(content, "utf8").subarray(0, limit).toString("utf8");
+          bytes = Buffer.byteLength(content, "utf8");
+          truncated = true;
+        } else {
+          throw new HostError("payload-too-large", `Artifact exceeds ${kind} limit`);
+        }
+      }
+      const target = this.artifactPath(taskId, name);
+      await mkdir(join(this.root, "artifacts", taskId), { recursive: true });
+      const tmp = `${target}.tmp.${randomUUID()}`;
+      await writeFile(tmp, content, { encoding: "utf8", mode: 0o600 });
+      await rename(tmp, target);
+      const sha256 = createHash("sha256").update(content, "utf8").digest("hex");
+      const path = `artifacts/${taskId}/${name}`;
+      return { path, sha256, bytes, truncated, ...(truncated ? { originalBytes } : {}) };
+    });
+  }
+
+  /** Read a bounded artifact stored under artifacts/<taskId>/<name>. */
+  async readArtifact(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const rawPath = string(payload.path, "path");
+    const match = /^artifacts\/(rtask-\d{6})\/([^/]+)$/.exec(rawPath);
+    if (!match) throw new HostError("bad-request", "Invalid artifact path");
+    const target = this.artifactPath(assertTaskId(match[1]), match[2]);
+    let content: string;
+    try { content = await readFile(target, "utf8"); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new HostError("not-found", "Artifact not found");
+      throw error;
+    }
+    const bytes = Buffer.byteLength(content, "utf8");
+    return { path: rawPath, content, bytes, sha256: createHash("sha256").update(content, "utf8").digest("hex") };
+  }
+
+  private resolveResultPath(taskId: string, raw: string): string {
+    if (!raw || raw.includes("\\") || raw.startsWith("/") || raw.includes("\0")) throw new HostError("bad-request", "Invalid artifact path");
+    const parts = raw.split("/");
+    if (parts.some(part => !part || part === "." || part === "..")) throw new HostError("bad-request", "Invalid artifact path");
+    if (parts[0] === "artifacts") {
+      if (parts.length !== 3 || parts[1] !== taskId) throw new HostError("bad-request", "Invalid artifact path");
+      return this.artifactPath(taskId, parts[2]);
+    }
+    if (parts[0] === "knowledge" && parts.length === 2) {
+      const safe = safeName(parts[1], "artifact path");
+      const target = resolve(this.root, "knowledge", safe);
+      if (!target.startsWith(resolve(this.root, "knowledge") + sep)) throw new HostError("bad-request", "Invalid artifact path");
+      return target;
+    }
+    throw new HostError("bad-request", "Invalid artifact path");
+  }
+
+  /** Submit a task result (stage 1b: reviewMode=off -> done), verify artifacts and store the result file. */
+  async submitTask(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.serialize(async () => {
+      await this.ensure();
+      const taskId = assertTaskId(string(payload.taskId, "taskId"));
+      const leaseId = optionalString(payload.leaseId, "leaseId");
+      const agentIdInput = optionalString(payload.agentId, "agentId");
+      const base = await this.loadBaseTask(taskId);
+      if (base.status !== "in_progress") throw new HostError("conflict", "Task is not in progress");
+      const lease = base.lease && typeof base.lease === "object" ? base.lease as Record<string, unknown> : undefined;
+      if (!lease) throw new HostError("conflict", "Task has no active lease");
+      if (leaseId && lease.id !== leaseId) throw new HostError("conflict", "Lease mismatch");
+      if (agentIdInput && lease.holder !== agentIdInput) throw new HostError("conflict", "Lease holder mismatch");
+      const agentId = agentIdInput ?? String(lease.holder ?? "system");
+      const resultInput = record(payload.result ?? {});
+      const artifactsInput = resultInput.artifacts === undefined ? [] : resultInput.artifacts;
+      if (!Array.isArray(artifactsInput)) throw new HostError("bad-request", "Invalid result artifacts");
+      const checkedArtifacts: Array<Record<string, unknown>> = [];
+      for (const rawArtifact of artifactsInput) {
+        const artifact = record(rawArtifact);
+        const path = string(artifact.path, "artifact.path");
+        const target = this.resolveResultPath(taskId, path);
+        const actual = await readFile(target);
+        const actualSha = createHash("sha256").update(actual).digest("hex");
+        if (typeof artifact.sha256 === "string" && artifact.sha256.toLowerCase() !== actualSha) {
+          throw new HostError("conflict", "Artifact sha256 mismatch");
+        }
+        if (typeof artifact.bytes === "number" && artifact.bytes !== actual.length) throw new HostError("conflict", "Artifact size mismatch");
+        checkedArtifacts.push({ ...artifact, path, sha256: actualSha, bytes: actual.length });
+      }
+      const previousVersion = await this.readJson<{ version?: number }>(this.path("tasks", `${taskId}.result.json`))
+        .then(previous => (typeof previous?.version === "number" ? previous.version : 0)).catch(() => 0);
+      const resultVersion = previousVersion + 1;
+      const producedBy = typeof resultInput.producedBy === "string" && resultInput.producedBy
+        ? resultInput.producedBy : String(lease.holder ?? agentId);
+      const authors = Array.isArray(resultInput.authors) ? resultInput.authors.filter((a): a is string => typeof a === "string") : [producedBy];
+      const resultCore: Record<string, unknown> = {
+        ...resultInput,
+        artifacts: checkedArtifacts,
+        origin: resultInput.origin === "orchestration" ? "orchestration" : "agent",
+        producedBy,
+        authors: authors.length ? authors : [producedBy],
+        version: resultVersion,
+        createdAt: Date.now(),
+      };
+      const resultSha256 = createHash("sha256").update(canonicalJson(resultCore), "utf8").digest("hex");
+      const storedResult = { ...resultCore, ...(typeof payload.runReceiptId === "string" ? { runReceiptId: payload.runReceiptId } : {}), resultSha256 };
+      await this.writeJsonAtomic(this.path("tasks", `${taskId}.result.json`), storedResult);
+      const now = Date.now();
+      const nextVersion = (typeof base.version === "number" ? base.version : 0) + 1;
+      const updated = {
+        ...base,
+        status: "done",
+        outcome: "done",
+        finishedAt: now,
+        lease: null,
+        version: nextVersion,
+        updatedAt: now,
+        result: { path: `tasks/${taskId}.result.json`, version: resultVersion, sha256: resultSha256 },
+        ...(typeof resultCore.summary === "string" ? { summary: resultCore.summary } : {}),
+      };
+      await this.writeTaskRecord(updated);
+      await this.releaseLock(`task-${taskId}`);
+      await this.appendEvent("task.submitted", agentId, taskId, { resultVersion, resultSha256 });
+      await this.appendEvent("task.done", agentId, taskId, { outcome: "done", resultVersion });
+      return { ok: true, taskId, status: "done", resultVersion, resultSha256, result: storedResult };
+    });
+  }
+
   /** Зафиксировать результат (сводку, артефакт) и снять блокировку. */
   async finishTask(payload: Record<string, unknown>): Promise<{ ok: boolean; taskId: string; status: string }> {
     return this.serialize(async () => {
@@ -1118,7 +1268,7 @@ export class RoomSpace {
   /** Idempotent mutation wrapper: an opId replay returns the stored result; a different payload is a conflict. */
   async dispatch(cmd: string, payload: Record<string, unknown>): Promise<unknown> {
     const name = cmd.replace(/^rooms\./, "");
-    const mutating = /^(tasks\.(create|claim|finish|cancel|heartbeat|release|sweep)|knowledge\.(publish|delete)|messages\.post|team\.set|agents\.sync|manifest\.set)$/.test(name);
+    const mutating = /^(tasks\.(create|claim|finish|cancel|heartbeat|release|sweep|submit)|knowledge\.(publish|delete)|messages\.post|team\.set|agents\.sync|manifest\.set|artifacts\.store)$/.test(name);
     const opId = typeof payload.opId === "string" && payload.opId.trim() ? payload.opId.trim() : undefined;
     const payloadSha256 = opId ? createHash("sha256").update(canonicalJson({ ...payload, opId: undefined }), "utf8").digest("hex") : "";
     if (mutating && opId) {
@@ -1143,6 +1293,9 @@ export class RoomSpace {
       case "tasks.heartbeat": return this.heartbeatTask(payload);
       case "tasks.release": return this.releaseTask(payload);
       case "tasks.sweep": return this.sweepTasks();
+      case "tasks.submit": return this.submitTask(payload);
+      case "artifacts.store": return this.storeArtifact(payload);
+      case "artifacts.read": return this.readArtifact(payload);
       case "tasks.get": return this.getTask(payload);
       case "tasks.list": return this.listTasks();
       case "knowledge.list": return this.listKnowledge();
