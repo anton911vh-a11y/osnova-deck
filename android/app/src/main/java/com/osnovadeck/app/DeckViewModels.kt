@@ -201,11 +201,13 @@ internal class HostsViewModel(private val relay: Relay) : ActionViewModel() {
     val connectCode = MutableStateFlow<HostConnectCode?>(null)
     val connectNotice = MutableStateFlow<String?>(null)
     val serverUsers = MutableStateFlow<List<AdminUserSummary>>(emptyList())
+    private val foreground = MutableStateFlow(true)
     private var beforePairing: Set<String>? = null
 
     init {
         viewModelScope.launch {
             while (isActive) {
+                foreground.first { it }
                 try {
                     reload()
                 } catch (e: Exception) {
@@ -215,6 +217,10 @@ internal class HostsViewModel(private val relay: Relay) : ActionViewModel() {
                 delay(3_000)
             }
         }
+    }
+
+    fun setAppInForeground(inForeground: Boolean) {
+        foreground.value = inForeground
     }
 
     private suspend fun reload() {

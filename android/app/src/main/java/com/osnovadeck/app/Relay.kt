@@ -200,13 +200,7 @@ internal class Relay(private val context: Context) {
             override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
         }
         val ssl = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trustManager), SecureRandom()) }
-        return OkHttpClient.Builder()
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .callTimeout(30, TimeUnit.SECONDS)
-            .pingInterval(20, TimeUnit.SECONDS)
+        return http.newBuilder()
             .sslSocketFactory(ssl.socketFactory, trustManager)
             .hostnameVerifier { _, sslSession ->
                 val leaf = sslSession.peerCertificates.firstOrNull() as? X509Certificate ?: return@hostnameVerifier false
@@ -434,9 +428,20 @@ internal class Relay(private val context: Context) {
             .header("Accept", "application/vnd.github+json, application/json")
             .apply { authToken?.let { header("Authorization", "Bearer $it") } }
             .build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw RelayError("HTTP ${resp.code}", resp.code)
-            resp.body?.string() ?: throw RelayError("Пустой ответ сервера")
+        val call = client.newCall(req)
+        val cancelHandle = currentCoroutineContext().job.invokeOnCompletion {
+            if (it is CancellationException) call.cancel()
+        }
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) throw RelayError("HTTP ${resp.code}", resp.code)
+                resp.body?.string() ?: throw RelayError("Пустой ответ сервера")
+            }
+        } catch (t: Throwable) {
+            coroutineContext.ensureActive()
+            throw t
+        } finally {
+            cancelHandle.dispose()
         }
     }
 
@@ -450,32 +455,44 @@ internal class Relay(private val context: Context) {
         val req = Request.Builder().url(httpUrl)
             .apply { authToken?.let { header("Authorization", "Bearer $it") } }
             .build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw RelayError("Не удалось скачать файл (HTTP ${resp.code})", resp.code)
-            val body = resp.body ?: throw RelayError("Пустой файл ответа")
-            val total = body.contentLength()
-            dest.parentFile?.mkdirs()
-            val temp = File(dest.parentFile, dest.name + ".part")
-            body.byteStream().use { input ->
-                temp.outputStream().use { out ->
-                    val buf = ByteArray(16 * 1024)
-                    var readTotal = 0L
-                    while (true) {
-                        coroutineContext.ensureActive()
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        out.write(buf, 0, read)
-                        readTotal += read
-                        if (total > 0) onProgress((readTotal.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+        dest.parentFile?.mkdirs()
+        val temp = File(dest.parentFile, dest.name + ".part")
+        val call = client.newCall(req)
+        val cancelHandle = currentCoroutineContext().job.invokeOnCompletion {
+            if (it is CancellationException) call.cancel()
+        }
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) throw RelayError("Не удалось скачать файл (HTTP ${resp.code})", resp.code)
+                val body = resp.body ?: throw RelayError("Пустой файл ответа")
+                val total = body.contentLength()
+                body.byteStream().use { input ->
+                    temp.outputStream().use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        var readTotal = 0L
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            out.write(buf, 0, read)
+                            readTotal += read
+                            if (total > 0) onProgress((readTotal.toFloat() / total.toFloat()).coerceIn(0f, 1f))
+                        }
                     }
                 }
+                if (dest.exists()) dest.delete()
+                if (!temp.renameTo(dest)) {
+                    temp.copyTo(dest, overwrite = true)
+                    temp.delete()
+                }
+                onProgress(1f)
             }
-            if (dest.exists()) dest.delete()
-            if (!temp.renameTo(dest)) {
-                temp.copyTo(dest, overwrite = true)
-                temp.delete()
-            }
-            onProgress(1f)
+        } catch (t: Throwable) {
+            temp.delete()
+            coroutineContext.ensureActive()
+            throw t
+        } finally {
+            cancelHandle.dispose()
         }
     }
 }
@@ -484,7 +501,10 @@ internal class SocketFeed(private val socket: WebSocket, val frames: Channel<Str
     fun send(message: JsonObject) {
         if (!socket.send(message.toString())) throw RelayError("Соединение закрыто")
     }
-    fun close() { socket.cancel(); frames.cancel() }
+    fun close() {
+        if (!socket.close(1000, null)) socket.cancel()
+        frames.cancel()
+    }
 }
 
 private fun httpMessage(status: Int, code: String? = null) = when {

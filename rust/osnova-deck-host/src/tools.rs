@@ -84,7 +84,23 @@ pub fn browse_workspaces(
     requested: Option<&str>,
     restrict_to_allowed: bool,
 ) -> Result<Value, String> {
-    let default_root = allowed_roots.first().map(String::as_str).unwrap_or(".");
+    let fallback_home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".to_string());
+    let existing_root = allowed_roots.iter().find(|r| {
+        fs::canonicalize(Path::new(r))
+            .map(|p| p.is_dir() && !has_sensitive_segment(&p))
+            .unwrap_or(false)
+    });
+    let default_root = existing_root
+        .map(String::as_str)
+        .unwrap_or_else(|| {
+            if restrict_to_allowed {
+                allowed_roots.first().map(String::as_str).unwrap_or(".")
+            } else {
+                fallback_home.as_str()
+            }
+        });
     let target_raw = requested.filter(|s| !s.trim().is_empty()).unwrap_or(default_root);
     let target = if restrict_to_allowed {
         validate_cwd(target_raw, allowed_roots)?
@@ -241,9 +257,11 @@ pub fn read_host_logs(home: &Path, lines: usize, extra_secrets: &[&str]) -> Valu
 }
 
 async fn run_git(cwd: &Path, args: &[&str]) -> String {
-    match Command::new("git").args(args).current_dir(cwd).output().await {
-        Ok(out) => String::from_utf8_lossy(&out.stdout).trim_end().to_string(),
-        Err(_) => String::new(),
+    let mut cmd = Command::new("git");
+    cmd.args(args).current_dir(cwd).kill_on_drop(true);
+    match tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output()).await {
+        Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout).trim_end().to_string(),
+        _ => String::new(),
     }
 }
 

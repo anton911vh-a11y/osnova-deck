@@ -220,9 +220,14 @@ private fun SignedInDeck(
             directory.connectByCode(target.code, target.hostId, allowFallbackPair = true)
         }
     }
-    DisposableEffect(activityLifecycle, chats) {
+    DisposableEffect(activityLifecycle, directory, chats) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) chats.onAppResumed()
+            when (event) {
+                Lifecycle.Event.ON_START -> directory.setAppInForeground(true)
+                Lifecycle.Event.ON_RESUME -> chats.onAppResumed()
+                Lifecycle.Event.ON_STOP -> directory.setAppInForeground(false)
+                else -> Unit
+            }
         }
         activityLifecycle.lifecycle.addObserver(observer)
         onDispose { activityLifecycle.lifecycle.removeObserver(observer) }

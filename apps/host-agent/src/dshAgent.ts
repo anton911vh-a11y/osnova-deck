@@ -454,6 +454,8 @@ export class DshWebSupervisor {
   private run?: WebRun;
   private closing = false;
 
+  constructor(private readonly onPortClosed?: (port: number) => void) {}
+
   get currentPort(): number | undefined {
     return this.run?.port;
   }
@@ -494,7 +496,11 @@ export class DshWebSupervisor {
       interrupt = () => fail("DSH Web UI was stopped");
       child.once("error", () => fail("Could not start DSH Web UI"));
       child.once("close", () => {
-        if (this.run?.child === child) this.run = undefined;
+        if (this.run?.child === child) {
+          const closedPort = this.run.port;
+          this.run = undefined;
+          if (closedPort !== undefined) this.onPortClosed?.(closedPort);
+        }
         fail("DSH Web UI exited before reporting a listening URL");
       });
       lines.on("line", line => {
@@ -539,7 +545,9 @@ export class DshWebSupervisor {
   async stop(): Promise<void> {
     const run = this.run;
     if (!run) return;
+    const closedPort = run.port;
     this.run = undefined;
+    if (closedPort !== undefined) this.onPortClosed?.(closedPort);
     run.interrupt();
     await stopChild(run.child);
   }

@@ -144,6 +144,25 @@ impl RoomSpace {
                     .map_err(|e| ("internal", e))?;
                 Ok(json!({ "agents": incoming }))
             }
+            "rooms.team.get" => {
+                let reg = read_json(&self.root.join("agents/registry.json"));
+                Ok(reg
+                    .and_then(|v| v.get("team").cloned())
+                    .unwrap_or_else(|| json!({ "mode": "manual", "leader": null, "subordinates": [], "experts": {} })))
+            }
+            "rooms.team.set" => {
+                let team = payload
+                    .get("team")
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "mode": "manual", "leader": null, "subordinates": [], "experts": {} }));
+                let mut reg = read_json(&self.root.join("agents/registry.json"))
+                    .unwrap_or_else(|| json!({ "agents": [], "team": {} }));
+                reg["team"] = team.clone();
+                write_json_atomic(&self.root.join("agents/registry.json"), &reg)
+                    .map_err(|e| ("internal", e))?;
+                self.append_event("team.assigned", "system", None, json!({}));
+                Ok(team)
+            }
             "rooms.tasks.list" => Ok(json!({ "tasks": self.list_tasks() })),
             "rooms.tasks.get" => {
                 let id = payload
@@ -158,30 +177,60 @@ impl RoomSpace {
             "rooms.tasks.create" => {
                 let title = payload
                     .get("title")
+                    .or_else(|| payload.get("prompt"))
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .ok_or(("bad-request", "Missing task title".to_string()))?;
+                let prompt = payload
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(title);
+                let assignee = payload.get("assignee").and_then(Value::as_str).map(str::to_string);
+                let model = payload.get("model").and_then(Value::as_str).map(str::to_string);
+                let max_attempts = payload
+                    .get("maxAttempts")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(3)
+                    .clamp(1, 20);
                 let id = self.next_task_id();
                 let mut task = json!({
                     "id": id,
                     "title": title,
-                    "prompt": payload.get("prompt").and_then(Value::as_str).unwrap_or(""),
+                    "prompt": prompt,
                     "status": "open",
+                    "attempts": 0,
+                    "maxAttempts": max_attempts,
                     "createdAt": now_ms(),
                     "createdBy": payload.get("createdBy").and_then(Value::as_str).unwrap_or("system"),
                     "createdByName": payload.get("createdByName").and_then(Value::as_str).unwrap_or("System"),
                 });
-                if let Some(assignee) = payload.get("assignee").and_then(Value::as_str) {
-                    task["assignee"] = Value::String(assignee.to_string());
+                if let Some(ref a) = assignee {
+                    task["assignee"] = Value::String(a.clone());
+                }
+                if let Some(ref m) = model {
+                    task["model"] = Value::String(m.clone());
                 }
                 if let Some(parent_id) = payload.get("parentId").and_then(Value::as_str) {
-                    task["parentId"] = Value::String(parent_id.to_string());
+                    if !parent_id.is_empty() && !is_valid_task_id(parent_id) {
+                        return Err(("bad-request", "Invalid parentId".to_string()));
+                    }
+                    if !parent_id.is_empty() {
+                        task["parentId"] = Value::String(parent_id.to_string());
+                    }
                 }
                 write_json_atomic(&self.root.join("tasks").join(format!("{id}.json")), &task)
                     .map_err(|e| ("internal", e))?;
                 self.append_event("task.created", "system", Some(&id), json!({ "title": title }));
-                Ok(json!({ "taskId": id, "task": task }))
+                Ok(json!({
+                    "taskId": id,
+                    "title": title,
+                    "assignee": assignee,
+                    "model": model,
+                    "maxAttempts": max_attempts,
+                    "task": task,
+                }))
             }
             "rooms.tasks.claim" => {
                 let id = payload
@@ -189,20 +238,41 @@ impl RoomSpace {
                     .and_then(Value::as_str)
                     .filter(|s| is_valid_task_id(s))
                     .ok_or(("bad-request", "Invalid taskId".to_string()))?;
-                let holder = payload.get("agent").and_then(Value::as_str).unwrap_or("agent");
-                if !self.acquire_lock(&format!("task-{id}"), holder).map_err(|e| ("internal", e))? {
-                    return Err(("conflict", "Task is locked".to_string()));
+                let holder = payload
+                    .get("agentId")
+                    .or_else(|| payload.get("agent"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("system");
+                let mut locked = self.acquire_lock(&format!("task-{id}"), holder).map_err(|e| ("internal", e))?;
+                if !locked {
+                    let existing_holder = read_json(&self.root.join("locks").join(format!("task-{id}.lock")).join("info"))
+                        .and_then(|info| info.get("holder").and_then(Value::as_str).map(str::to_string));
+                    if existing_holder.as_deref() == Some(holder) {
+                        locked = true;
+                    }
+                }
+                if !locked {
+                    return Ok(json!({ "ok": false, "taskId": id }));
                 }
                 let path = self.root.join("tasks").join(format!("{id}.json"));
                 let mut task = read_json(&path).ok_or_else(|| {
                     self.release_lock(&format!("task-{id}"));
                     ("not-found", "Task not found".to_string())
                 })?;
+                let attempts = task.get("attempts").and_then(Value::as_u64).unwrap_or(0) + 1;
                 task["status"] = json!("in_progress");
                 task["assignee"] = json!(holder);
-                task["startedAt"] = json!(now_ms());
+                task["attempts"] = json!(attempts);
+                if let Some(name) = payload.get("assigneeName").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    task["assigneeName"] = json!(name);
+                }
+                if task.get("startedAt").is_none() {
+                    task["startedAt"] = json!(now_ms());
+                }
                 write_json_atomic(&path, &task).map_err(|e| ("internal", e))?;
-                Ok(task)
+                self.append_event("task.claimed", holder, Some(id), json!({ "attempts": attempts, "assignee": holder }));
+                Ok(json!({ "ok": true, "taskId": id, "attempts": attempts, "status": "in_progress" }))
             }
             "rooms.tasks.finish" => {
                 let id = payload
@@ -211,31 +281,68 @@ impl RoomSpace {
                     .filter(|s| is_valid_task_id(s))
                     .ok_or(("bad-request", "Invalid taskId".to_string()))?;
                 let outcome = payload.get("outcome").and_then(Value::as_str).unwrap_or("done");
+                let status = match outcome {
+                    "done" => "done",
+                    "cancelled" => "cancelled",
+                    _ => "error",
+                };
                 let path = self.root.join("tasks").join(format!("{id}.json"));
                 let mut task = read_json(&path).ok_or(("not-found", "Task not found".to_string()))?;
-                task["status"] = json!(outcome);
+                task["status"] = json!(status);
                 task["outcome"] = json!(outcome);
                 task["finishedAt"] = json!(now_ms());
+                if let Some(artifact) = payload.get("artifact").and_then(Value::as_str) {
+                    task["artifact"] = json!(artifact);
+                }
                 if let Some(summary) = payload.get("summary").and_then(Value::as_str) {
                     task["summary"] = json!(summary);
                 }
+                if let Some(name) = payload.get("assigneeName").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    task["assigneeName"] = json!(name);
+                }
                 write_json_atomic(&path, &task).map_err(|e| ("internal", e))?;
                 self.release_lock(&format!("task-{id}"));
-                self.append_event("task.finished", "system", Some(id), json!({ "outcome": outcome }));
-                Ok(task)
+                self.append_event(if status == "cancelled" { "task.cancelled" } else { "task.done" }, "system", Some(id), json!({ "outcome": outcome }));
+                Ok(json!({ "ok": true, "taskId": id, "status": status }))
+            }
+            "rooms.tasks.cancel" => {
+                let id = payload
+                    .get("taskId")
+                    .and_then(Value::as_str)
+                    .filter(|s| is_valid_task_id(s))
+                    .ok_or(("bad-request", "Invalid taskId".to_string()))?;
+                let summary = payload
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Задача отменена");
+                let path = self.root.join("tasks").join(format!("{id}.json"));
+                let mut task = read_json(&path).unwrap_or_else(|| json!({ "id": id }));
+                task["status"] = json!("cancelled");
+                task["outcome"] = json!("cancelled");
+                task["finishedAt"] = json!(now_ms());
+                task["summary"] = json!(summary);
+                if let Some(name) = payload.get("assigneeName").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    task["assigneeName"] = json!(name);
+                }
+                write_json_atomic(&path, &task).map_err(|e| ("internal", e))?;
+                self.release_lock(&format!("task-{id}"));
+                self.append_event("task.cancelled", "system", Some(id), json!({ "summary": summary }));
+                Ok(json!({ "ok": true, "taskId": id, "status": "cancelled" }))
             }
             "rooms.knowledge.list" => Ok(json!({ "entries": self.list_knowledge() })),
             "rooms.knowledge.read" => {
                 let filename = payload
                     .get("filename")
                     .and_then(Value::as_str)
-                    .filter(|s| is_safe_name(s))
+                    .filter(|s| is_safe_name(s) && *s != "index.json")
                     .ok_or(("bad-request", "Invalid filename".to_string()))?;
                 let path = self.root.join("knowledge").join(filename);
                 let content = fs::read_to_string(&path).map_err(|_| ("not-found", "Document not found".to_string()))?;
                 Ok(json!({
                     "filename": filename,
-                    "path": filename,
+                    "path": format!("knowledge/{filename}"),
                     "source": "room",
                     "updatedAt": now_ms(),
                     "bytes": content.len(),
@@ -246,22 +353,27 @@ impl RoomSpace {
                 let filename = payload
                     .get("filename")
                     .and_then(Value::as_str)
-                    .filter(|s| is_safe_name(s))
+                    .filter(|s| is_safe_name(s) && *s != "index.json")
                     .ok_or(("bad-request", "Invalid filename".to_string()))?;
                 let content = payload.get("content").and_then(Value::as_str).unwrap_or("");
+                let source = payload
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .filter(|s| is_safe_name(s))
+                    .unwrap_or("system");
                 let path = self.root.join("knowledge").join(filename);
                 fs::write(&path, content).map_err(|e| ("internal", e.to_string()))?;
-                self.append_event("knowledge.published", "system", None, json!({ "filename": filename }));
-                Ok(json!({ "filename": filename, "bytes": content.len() }))
+                self.append_event("knowledge.published", source, None, json!({ "filename": filename }));
+                Ok(json!({ "file": filename, "filename": filename, "source": source, "bytes": content.len() }))
             }
             "rooms.knowledge.delete" => {
                 let filename = payload
                     .get("filename")
                     .and_then(Value::as_str)
-                    .filter(|s| is_safe_name(s))
+                    .filter(|s| is_safe_name(s) && *s != "index.json")
                     .ok_or(("bad-request", "Invalid filename".to_string()))?;
                 let _ = fs::remove_file(self.root.join("knowledge").join(filename));
-                Ok(json!({ "ok": true }))
+                Ok(json!({ "ok": true, "file": filename }))
             }
             "rooms.messages.list" => {
                 let limit = payload.get("limit").and_then(Value::as_u64).unwrap_or(100).clamp(1, 500) as usize;
@@ -354,7 +466,7 @@ impl RoomSpace {
                 let preview: String = content.chars().take(240).collect();
                 out.push(json!({
                     "id": filename,
-                    "path": filename,
+                    "path": format!("knowledge/{filename}"),
                     "filename": filename,
                     "title": filename.trim_end_matches(".md"),
                     "preview": preview,
@@ -426,14 +538,33 @@ mod tests {
         let tid = created["taskId"].as_str().unwrap().to_string();
         assert_eq!(tid, "rtask-000001");
 
-        space.dispatch("rooms.tasks.claim", &json!({ "taskId": tid, "agent": "codex" })).unwrap();
-        let done = space.dispatch("rooms.tasks.finish", &json!({ "taskId": tid, "outcome": "done", "summary": "ok" })).unwrap();
+        space.dispatch("rooms.tasks.claim", &json!({ "taskId": tid, "agentId": "codex" })).unwrap();
+        // Same executor re-claiming (leader retry) increments attempts instead of conflicting.
+        let retry_claim = space.dispatch("rooms.tasks.claim", &json!({ "taskId": tid, "agentId": "codex" })).unwrap();
+        assert_eq!(retry_claim["ok"], true);
+        assert_eq!(retry_claim["attempts"], 2);
+        // Different executor receives ok: false while locked.
+        let other_claim = space.dispatch("rooms.tasks.claim", &json!({ "taskId": tid, "agentId": "claude" })).unwrap();
+        assert_eq!(other_claim["ok"], false);
+
+        let done = space.dispatch("rooms.tasks.finish", &json!({ "taskId": tid, "outcome": "done", "summary": "ok", "artifact": "knowledge/plan.md" })).unwrap();
         assert_eq!(done["status"], "done");
         assert!(!tmp.join(format!("shared/rooms/room_flow/locks/task-{tid}.lock")).exists());
 
+        let created2 = space.dispatch("rooms.tasks.create", &json!({ "prompt": "Cancel me" })).unwrap();
+        let tid2 = created2["taskId"].as_str().unwrap().to_string();
+        let cancelled = space.dispatch("rooms.tasks.cancel", &json!({ "taskId": tid2, "summary": "user abort" })).unwrap();
+        assert_eq!(cancelled["status"], "cancelled");
+
+        assert!(space.dispatch("rooms.knowledge.publish", &json!({ "filename": "index.json", "content": "{}" })).is_err());
         space.dispatch("rooms.knowledge.publish", &json!({ "filename": "plan.md", "content": "# Plan" })).unwrap();
         let doc = space.dispatch("rooms.knowledge.read", &json!({ "filename": "plan.md" })).unwrap();
         assert_eq!(doc["content"], "# Plan");
+        assert_eq!(doc["path"], "knowledge/plan.md");
+
+        space.dispatch("rooms.team.set", &json!({ "team": { "mode": "manual", "leader": "agent:h1:codex" } })).unwrap();
+        let team = space.dispatch("rooms.team.get", &json!({})).unwrap();
+        assert_eq!(team["leader"], "agent:h1:codex");
 
         space.dispatch("rooms.messages.post", &json!({ "text": "hello", "authorName": "Anton" })).unwrap();
         let msgs = space.dispatch("rooms.messages.list", &json!({ "limit": 10 })).unwrap();

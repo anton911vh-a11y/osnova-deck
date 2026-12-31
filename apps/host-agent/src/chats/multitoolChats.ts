@@ -186,6 +186,7 @@ export class MultiToolChats implements CustomChatBackend {
   private sseConnectedResolve?: () => void;
   private sseHasConnected = false;
   private readonly pending = new Map<string, PendingTurn>();
+  private readonly startingTurns = new Set<string>();
   private readonly sessionCwds = new Map<string, string>();
   private readonly sessionModels = new Map<string, MultiToolModelSelection>();
   private readonly sessionEffort = new Map<string, string>();
@@ -724,8 +725,9 @@ export class MultiToolChats implements CustomChatBackend {
     await this.ensureStateLoaded();
     const summary = (await this.list()).find(chat => chat.id === sessionId);
     if (!summary) throw new Error("MultiTool chat was not found");
-    this.knownSessions.add(sessionId);
     const cwd = this.sessionCwds.get(sessionId) ?? summary.cwd;
+    if (this.validateCwd) await this.validateCwd(cwd);
+    this.knownSessions.add(sessionId);
     const rawMessages = asArray(await this.api("GET", "/session/" + encodeURIComponent(sessionId) + "/message", undefined, { directory: cwd }));
     const messages = mapMultiToolMessages(rawMessages);
     if (!this.sessionModels.has(sessionId)) {
@@ -812,23 +814,36 @@ export class MultiToolChats implements CustomChatBackend {
   }
 
   async prompt(sessionId: string, promptInput: string | unknown[]): Promise<{ stopReason: "end_turn" | "cancelled" | "error"; error?: string; quota?: AgentQuotaInfo }> {
-    await this.ensureStateLoaded();
-    this.knownSessions.add(sessionId);
-    await this.ensureSidecar();
-    if (this.pending.has(sessionId)) throw new Error("MultiTool already has an active turn for this chat");
-    const blocks = typeof promptInput === "string" ? [{ type: "text", text: promptInput }] : promptInput;
-    const parts = await this.buildPromptParts(blocks);
-    if (!parts.length) throw new Error("Prompt cannot be empty");
-    const cwd = this.sessionCwds.get(sessionId) ?? this.workspaces[0] ?? homedir();
-    let selection = this.sessionModels.get(sessionId);
-    if (!selection) {
-      try {
-        const rawMessages = asArray(await this.api("GET", "/session/" + encodeURIComponent(sessionId) + "/message", undefined, { directory: cwd }));
-        selection = selectModelFromMessage(rawMessages);
-      } catch { /* fall back to default */ }
+    if (this.pending.has(sessionId) || this.startingTurns.has(sessionId)) {
+      throw new Error("MultiTool already has an active turn for this chat");
     }
-    selection = selection ?? this.defaultModel();
-    this.sessionModels.set(sessionId, selection);
+    this.startingTurns.add(sessionId);
+    let parts: unknown[];
+    let cwd: string;
+    let selection: MultiToolModelSelection;
+    try {
+      await this.ensureStateLoaded();
+      this.knownSessions.add(sessionId);
+      await this.ensureSidecar();
+      if (this.pending.has(sessionId)) throw new Error("MultiTool already has an active turn for this chat");
+      const blocks = typeof promptInput === "string" ? [{ type: "text", text: promptInput }] : promptInput;
+      parts = await this.buildPromptParts(blocks);
+      if (!parts.length) throw new Error("Prompt cannot be empty");
+      cwd = this.sessionCwds.get(sessionId) ?? this.workspaces[0] ?? homedir();
+      if (this.validateCwd) await this.validateCwd(cwd);
+      let resolved = this.sessionModels.get(sessionId);
+      if (!resolved) {
+        try {
+          const rawMessages = asArray(await this.api("GET", "/session/" + encodeURIComponent(sessionId) + "/message", undefined, { directory: cwd }));
+          resolved = selectModelFromMessage(rawMessages);
+        } catch { /* fall back to default */ }
+      }
+      selection = resolved ?? this.defaultModel();
+      this.sessionModels.set(sessionId, selection);
+    } catch (error) {
+      this.startingTurns.delete(sessionId);
+      throw error;
+    }
     const effort = this.sessionEffort.get(sessionId) ?? this.prefs.defaultEffort;
     let result!: { stopReason: "end_turn" | "cancelled" | "error"; error?: string };
     const promise = new Promise<{ stopReason: "end_turn" | "cancelled" | "error"; error?: string }>(resolve => {
@@ -838,6 +853,7 @@ export class MultiToolChats implements CustomChatBackend {
         sessionId, resolve, cancelled: false, text: "", parts: new Map(), roles: new Map(), tools: new Set(), timer,
       });
     });
+    this.startingTurns.delete(sessionId);
     try {
       const body: Record<string, unknown> = {
         model: { providerID: selection.providerID, modelID: selection.modelID, ...(effort ? { variant: effort } : {}) },

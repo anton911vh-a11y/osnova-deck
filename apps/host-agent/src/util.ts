@@ -162,28 +162,47 @@ export async function probe(
   command: string, args: string[], env?: Record<string, string>, outputLimit = 8192, timeoutMs = 3_000,
 ): Promise<string | undefined> {
   return new Promise(resolve => {
-    const prepared = prepareSpawn(command, args);
-    const child = spawn(prepared.command, prepared.args, {
-      env: { ...process.env, ...env }, detached, stdio: ["ignore", "pipe", "pipe"], shell: false,
-      windowsHide: true, windowsVerbatimArguments: prepared.windowsVerbatimArguments,
-    });
+    let child: ReturnType<typeof spawn>;
+    try {
+      const prepared = prepareSpawn(command, args);
+      child = spawn(prepared.command, prepared.args, {
+        env: { ...process.env, ...env }, detached, stdio: ["ignore", "pipe", "pipe"], shell: false,
+        windowsHide: true, windowsVerbatimArguments: prepared.windowsVerbatimArguments,
+      });
+    } catch {
+      resolve(undefined);
+      return;
+    }
     let stdout = "";
     let stderr = "";
+    let settled = false;
+    const finish = (value: string | undefined) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
     const timer = setTimeout(() => {
       if (process.platform === "win32") killWinProcessTree(child.pid);
       signalChild(child, "SIGKILL");
-      resolve(undefined);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      finish(undefined);
     }, timeoutMs);
-    child.stdout.on("data", chunk => {
+    child.stdout?.on("data", chunk => {
       if (stdout.length < outputLimit) stdout += String(chunk).slice(0, outputLimit - stdout.length);
     });
-    child.stderr.on("data", chunk => {
+    child.stderr?.on("data", chunk => {
       if (stderr.length < outputLimit) stderr += String(chunk).slice(0, outputLimit - stderr.length);
     });
-    child.once("error", () => { clearTimeout(timer); resolve(undefined); });
+    child.once("error", () => {
+      clearTimeout(timer);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      finish(undefined);
+    });
     child.once("close", code => {
       clearTimeout(timer);
-      resolve(code === 0 ? (stdout.trim() || stderr.trim()) : undefined);
+      finish(code === 0 ? (stdout.trim() || stderr.trim()) : undefined);
     });
   });
 }

@@ -13,13 +13,23 @@ use std::io::{BufRead, BufReader};
 use std::sync::Arc;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
     AppHandle, Emitter, Manager, State,
 };
+
+trait LockExt<T> {
+    fn lock_safe(&self) -> MutexGuard<'_, T>;
+}
+
+impl<T> LockExt<T> for Mutex<T> {
+    fn lock_safe(&self) -> MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
 
 const HOST_ID_HEADER: &str = "x-osnova-deck-host-id";
 
@@ -221,7 +231,7 @@ impl Monitor {
 }
 
 fn ensure_daemon(state: &AppState) {
-    let mut guard = state.daemon.lock().unwrap();
+    let mut guard = state.daemon.lock_safe();
     if let Some(child) = guard.as_mut() {
         if let Ok(None) = child.try_wait() {
             return;
@@ -241,11 +251,11 @@ fn ensure_daemon(state: &AppState) {
             .spawn()
         {
             let monitor = Arc::new(Mutex::new(Monitor::default()));
-            *state.monitor.lock().unwrap() = monitor.clone();
+            *state.monitor.lock_safe() = monitor.clone();
             if let Some(stderr) = child.stderr.take() {
                 std::thread::spawn(move || {
                     for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                        monitor.lock().unwrap().record(line);
+                        monitor.lock_safe().record(line);
                     }
                 });
             }
@@ -255,7 +265,7 @@ fn ensure_daemon(state: &AppState) {
 }
 
 fn stop_daemon(state: &AppState) -> Result<bool, String> {
-    let mut guard = state.daemon.lock().unwrap();
+    let mut guard = state.daemon.lock_safe();
     let Some(child) = guard.as_mut() else { return Ok(false); };
     let running = child.try_wait().map_err(|e| e.to_string())?.is_none();
     if running {
@@ -341,20 +351,19 @@ fn build_state_json(state: &AppState) -> Value {
         .and_then(|c| c.get("agents"))
         .cloned()
         .unwrap_or_else(|| json!([]));
-    let prefs = state.prefs.lock().unwrap().clone();
-    let busy = state.busy.lock().unwrap().clone();
-    let last_error = state.last_error.lock().unwrap().clone();
+    let prefs = state.prefs.lock_safe().clone();
+    let busy = state.busy.lock_safe().clone();
+    let last_error = state.last_error.lock_safe().clone();
 
     let daemon_running = state
         .daemon
-        .lock()
-        .unwrap()
+        .lock_safe()
         .as_mut()
         .map(|c| matches!(c.try_wait(), Ok(None)))
         .unwrap_or(false);
 
-    let monitor = state.monitor.lock().unwrap();
-    let monitor = monitor.lock().unwrap();
+    let monitor = state.monitor.lock_safe();
+    let monitor = monitor.lock_safe();
     let host_version = cfg
         .as_ref()
         .and_then(|c| c.get("version"))
@@ -408,7 +417,7 @@ fn host_rename(app: AppHandle, state: State<'_, AppState>, name: String) -> Acti
     if clean.is_empty() {
         return ActionResult { ok: false, message: None, error: Some("Укажите имя компьютера".into()) };
     }
-    let _change = state.changes.lock().unwrap();
+    let _change = state.changes.lock_safe();
     let result = edit_config(&state, |cfg| cfg["hostName"] = Value::String(clean.to_string()));
     if let Err(err) = result { return ActionResult { ok: false, message: None, error: Some(err) }; }
     emit_state(&app, &state);
@@ -417,7 +426,7 @@ fn host_rename(app: AppHandle, state: State<'_, AppState>, name: String) -> Acti
 
 #[tauri::command]
 fn workspace_remove(app: AppHandle, state: State<'_, AppState>, path: String) -> ActionResult {
-    let _change = state.changes.lock().unwrap();
+    let _change = state.changes.lock_safe();
     let result = edit_config(&state, |cfg| {
         if let Some(arr) = cfg.get_mut("allowedWorkspaces").and_then(Value::as_array_mut) {
             arr.retain(|v| v.as_str() != Some(path.as_str()));
@@ -449,8 +458,8 @@ struct QrPairingStartInput {
 
 #[tauri::command]
 fn host_pair(app: AppHandle, state: State<'_, AppState>, input: PairInput) -> ActionResult {
-    let _change = state.changes.lock().unwrap();
-    *state.qr_pairing.lock().unwrap() = None;
+    let _change = state.changes.lock_safe();
+    *state.qr_pairing.lock_safe() = None;
     let Some(bin) = find_daemon_binary() else {
         return ActionResult { ok: false, message: None, error: Some("Не найден бинарник osnova-deck-host".into()) };
     };
@@ -479,7 +488,7 @@ fn host_pair(app: AppHandle, state: State<'_, AppState>, input: PairInput) -> Ac
 
 #[tauri::command]
 fn host_rescan(app: AppHandle, state: State<'_, AppState>) -> ActionResult {
-    let _change = state.changes.lock().unwrap();
+    let _change = state.changes.lock_safe();
     let Some(bin) = find_daemon_binary() else {
         return ActionResult { ok: false, message: None, error: Some("Не найден бинарник osnova-deck-host".into()) };
     };
@@ -657,7 +666,7 @@ async fn host_qr_pairing_start(state: State<'_, AppState>, input: QrPairingStart
             if session_id.is_empty() || code.is_empty() || poll_secret.is_empty() || connect_url.is_empty() {
                 return Ok(json!({ "ok": false, "error": "Relay вернул некорректные данные QR-сессии" }));
             }
-            *state.qr_pairing.lock().unwrap() = Some(PendingQrPairing {
+            *state.qr_pairing.lock_safe() = Some(PendingQrPairing {
                 relay: relay.clone(),
                 host_name: host_name.clone(),
                 session_id: session_id.clone(),
@@ -682,7 +691,7 @@ async fn host_qr_pairing_start(state: State<'_, AppState>, input: QrPairingStart
 
 #[tauri::command]
 async fn host_qr_pairing_poll(app: AppHandle, state: State<'_, AppState>) -> Result<Value, String> {
-    let pending = state.qr_pairing.lock().unwrap().clone();
+    let pending = state.qr_pairing.lock_safe().clone();
     let Some(active) = pending else {
         return Ok(json!({ "ok": true, "status": "expired" }));
     };
@@ -697,7 +706,7 @@ async fn host_qr_pairing_poll(app: AppHandle, state: State<'_, AppState>) -> Res
         Ok(r) => {
             let status = r.status().as_u16();
             if status == 404 || status == 410 {
-                *state.qr_pairing.lock().unwrap() = None;
+                *state.qr_pairing.lock_safe() = None;
                 return Ok(json!({ "ok": true, "status": "expired" }));
             }
             let body: Value = r.json().await.unwrap_or_else(|_| json!({}));
@@ -706,7 +715,7 @@ async fn host_qr_pairing_poll(app: AppHandle, state: State<'_, AppState>) -> Res
             }
             match body.get("status").and_then(Value::as_str) {
                 Some("expired") => {
-                    *state.qr_pairing.lock().unwrap() = None;
+                    *state.qr_pairing.lock_safe() = None;
                     Ok(json!({ "ok": true, "status": "expired" }))
                 }
                 Some("pending") => Ok(json!({ "ok": true, "status": "pending" })),
@@ -714,7 +723,7 @@ async fn host_qr_pairing_poll(app: AppHandle, state: State<'_, AppState>) -> Res
                     let host_id = body.get("hostId").and_then(Value::as_str).unwrap_or("");
                     let host_token = body.get("hostToken").and_then(Value::as_str).unwrap_or("");
                     if host_id.is_empty() || host_token.is_empty() {
-                        *state.qr_pairing.lock().unwrap() = None;
+                        *state.qr_pairing.lock_safe() = None;
                         return Ok(json!({ "ok": false, "error": "Relay вернул некорректные учётные данные хоста" }));
                     }
                     let cfg = json!({
@@ -728,12 +737,12 @@ async fn host_qr_pairing_poll(app: AppHandle, state: State<'_, AppState>) -> Res
                         "pairedAt": now_iso_utc(),
                     });
                     {
-                        let _change = state.changes.lock().unwrap();
+                        let _change = state.changes.lock_safe();
                         let _ = stop_daemon(&state);
                         if let Err(err) = write_config(&state.home, &cfg) {
                             return Ok(json!({ "ok": false, "error": err }));
                         }
-                        *state.qr_pairing.lock().unwrap() = None;
+                        *state.qr_pairing.lock_safe() = None;
                         ensure_daemon(&state);
                     }
                     emit_state(&app, &state);
@@ -752,7 +761,7 @@ async fn host_qr_pairing_poll(app: AppHandle, state: State<'_, AppState>) -> Res
 
 #[tauri::command]
 fn host_qr_pairing_cancel(state: State<'_, AppState>) -> ActionResult {
-    *state.qr_pairing.lock().unwrap() = None;
+    *state.qr_pairing.lock_safe() = None;
     ActionResult { ok: true, message: None, error: None }
 }
 
@@ -764,8 +773,8 @@ fn app_open_external(url: String) -> ActionResult {
 
 #[tauri::command]
 fn host_unpair(app: AppHandle, state: State<'_, AppState>) -> ActionResult {
-    let _change = state.changes.lock().unwrap();
-    *state.qr_pairing.lock().unwrap() = None;
+    let _change = state.changes.lock_safe();
+    *state.qr_pairing.lock_safe() = None;
     if let Err(err) = stop_daemon(&state) {
         return ActionResult { ok: false, message: None, error: Some(err) };
     }
@@ -779,7 +788,7 @@ fn settings_update(app: AppHandle, state: State<'_, AppState>, settings: Desktop
     if let Err(err) = save_prefs(&state.home, &settings) {
         return ActionResult { ok: false, message: None, error: Some(err) };
     }
-    *state.prefs.lock().unwrap() = settings;
+    *state.prefs.lock_safe() = settings;
     emit_state(&app, &state);
     ActionResult { ok: true, message: Some("Настройки обновлены".into()), error: None }
 }
@@ -798,7 +807,7 @@ fn logs_open_folder(state: State<'_, AppState>) -> ActionResult {
 
 #[tauri::command]
 fn app_quit(app: AppHandle, state: State<'_, AppState>) {
-    let _change = state.changes.lock().unwrap();
+    let _change = state.changes.lock_safe();
     let _ = stop_daemon(&state);
     app.exit(0);
 }
@@ -872,7 +881,7 @@ fn main() {
                     "open" => show_main(app),
                     "quit" => {
                         let state = app.state::<AppState>();
-                        let _change = state.changes.lock().unwrap();
+                        let _change = state.changes.lock_safe();
                         let _ = stop_daemon(&state);
                         app.exit(0);
                     }
@@ -887,7 +896,7 @@ fn main() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<AppState>();
-                if state.prefs.lock().unwrap().minimize_to_tray {
+                if state.prefs.lock_safe().minimize_to_tray {
                     api.prevent_close();
                     let _ = window.hide();
                 }

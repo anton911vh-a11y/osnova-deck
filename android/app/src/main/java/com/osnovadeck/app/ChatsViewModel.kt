@@ -88,6 +88,7 @@ internal class ChatsViewModel(
     private val retryWake = Channel<Unit>(Channel.CONFLATED)
     private var lastSelectedHostOnline = false
     private var link: Link? = null
+    private var gitJob: Job? = null
     private var pendingNav: NotificationTarget? = null
     private val knownModels = mutableMapOf<ChatAgentKey, List<Choice>>()
     private val cachedOptions = mutableMapOf<ChatAgentKey, List<ConfigOption>>()
@@ -96,6 +97,20 @@ internal class ChatsViewModel(
     private class Link(val peer: AcpPeer, val scope: CoroutineScope) {
         var action: Job? = null
         var prompt: Job? = null
+        var permissionSync: Job? = null
+    }
+
+    private fun cancelActiveApprovalNotifications() {
+        mutable.value.approvals.forEach { container.notifications.cancelPermission(it.id.content) }
+    }
+
+    override fun onCleared() {
+        gitJob?.cancel()
+        gitJob = null
+        cancelActiveApprovalNotifications()
+        link = null
+        DeckKeepAliveService.setRunning(container.context, false)
+        super.onCleared()
     }
 
     init {
@@ -161,6 +176,9 @@ internal class ChatsViewModel(
 
     private fun switchTo(key: ChatAgentKey?) {
         if (target.value == key) return
+        gitJob?.cancel()
+        gitJob = null
+        cancelActiveApprovalNotifications()
         link = null
         DeckKeepAliveService.setRunning(container.context, false)
         mutable.update {
@@ -197,6 +215,7 @@ internal class ChatsViewModel(
                         throw RelayError("Соединение с агентом закрыто")
                     } finally {
                         if (link === active) {
+                            cancelActiveApprovalNotifications()
                             link = null
                             DeckKeepAliveService.setRunning(container.context, false)
                             mutable.update {
@@ -265,7 +284,8 @@ internal class ChatsViewModel(
             retryNow()
             return
         }
-        active.scope.launch { syncPermissions(active) }
+        if (active.permissionSync?.isActive == true) return
+        active.permissionSync = active.scope.launch { syncPermissions(active) }
     }
 
     fun handleNotificationTap(target: NotificationTarget) {
@@ -362,8 +382,10 @@ internal class ChatsViewModel(
 
     fun open(chat: ChatSummary) {
         val active = readyLink() ?: return
+        gitJob?.cancel()
+        gitJob = null
         val room = ChatRoom(chat.id, chat.displayTitle, chat.cwd, model = chat.model)
-        mutable.update { it.copy(room = room, conversation = Conversation(), contextNotes = emptyList(), gitSummary = null, gitError = null) }
+        mutable.update { it.copy(room = room, conversation = Conversation(), contextNotes = emptyList(), gitSummary = null, gitBusy = false, gitError = null) }
         act(active) { openRoom(active, room) }
     }
 
@@ -520,6 +542,8 @@ internal class ChatsViewModel(
         val active = link
         val sid = currentRoom.sessionId
         val wasPrompting = mutable.value.prompting
+        gitJob?.cancel()
+        gitJob = null
         active?.action?.cancel()
         active?.prompt?.cancel()
         if (sid != null && active != null && mutable.value.online && !wasPrompting) {
@@ -529,7 +553,7 @@ internal class ChatsViewModel(
         mutable.update {
             it.copy(
                 room = null, conversation = Conversation(), contextNotes = emptyList(), busy = false, prompting = false,
-                stopping = false, error = null, gitSummary = null, gitError = null,
+                stopping = false, error = null, gitSummary = null, gitBusy = false, gitError = null,
             )
         }
         if (active != null && mutable.value.online) act(active) { loadList(active) }
@@ -739,17 +763,33 @@ internal class ChatsViewModel(
         val hostId = mutable.value.selected?.hostId ?: return
         val cwd = mutable.value.room?.cwd ?: return
         if (mutable.value.gitBusy) return
+        gitJob?.cancel()
         mutable.update { it.copy(gitBusy = true, gitError = null) }
-        viewModelScope.launch {
+        val launched = viewModelScope.launch {
+            val job = currentCoroutineContext().job
             try {
                 val summary = container.relay.request("POST", "/v1/hosts/${segment(hostId)}/git", fields("cwd" to cwd))
                     .decode<GitSummary>()
-                mutable.update { it.copy(gitSummary = summary, gitBusy = false) }
+                mutable.update {
+                    if (it.selected?.hostId == hostId && it.room?.cwd == cwd) {
+                        it.copy(gitSummary = summary, gitBusy = false)
+                    } else it
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                mutable.update { it.copy(gitError = e.russian(), gitBusy = false) }
+                mutable.update {
+                    if (it.selected?.hostId == hostId && it.room?.cwd == cwd) {
+                        it.copy(gitError = e.russian(), gitBusy = false)
+                    } else it
+                }
+            } finally {
+                if (gitJob === job) {
+                    gitJob = null
+                    mutable.update { if (it.gitBusy) it.copy(gitBusy = false) else it }
+                }
             }
         }
+        gitJob = launched
     }
 
     fun clearGitSummary() {

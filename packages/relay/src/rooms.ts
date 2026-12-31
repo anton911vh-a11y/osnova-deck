@@ -344,6 +344,8 @@ export class Rooms {
           this.assertActorAllowed(room, entry.trim());
         } else if (entry.hostId && entry.agentId) {
           this.assertActorAllowed(room, `agent:${entry.hostId.trim()}:${entry.agentId.trim()}`);
+        } else if (entry.hostId) {
+          this.assertHostAllowed(room, entry.hostId.trim());
         }
       }
       team.subordinates = body.subordinates as RoomTeam["subordinates"];
@@ -352,12 +354,15 @@ export class Rooms {
       if (body.experts === null || typeof body.experts !== "object" || Array.isArray(body.experts)) {
         throw badRequest("Invalid experts");
       }
+      const entries = Object.entries(body.experts as Record<string, unknown>);
+      if (entries.length > 64) throw badRequest("Слишком много экспертов в команде");
       const experts: Record<string, string> = {};
-      for (const [skill, actorId] of Object.entries(body.experts as Record<string, unknown>)) {
-        if (typeof actorId !== "string" || !actorId.trim()) throw badRequest("Invalid experts");
+      for (const [skill, actorId] of entries) {
+        const cleanSkill = skill.trim().slice(0, 80);
+        if (!cleanSkill || typeof actorId !== "string" || !actorId.trim()) throw badRequest("Invalid experts");
         const trimmed = actorId.trim();
         this.assertActorAllowed(room, trimmed);
-        experts[skill.slice(0, 80)] = trimmed.slice(0, 200);
+        experts[cleanSkill] = trimmed.slice(0, 200);
       }
       team.experts = experts;
     }
@@ -421,6 +426,7 @@ export class Rooms {
   }
 
   private assertActorAllowed(room: Room, actorId: string): void {
+    if (!actorId || actorId.length > 200) throw badRequest("Invalid team actor");
     if (actorId.startsWith("user:")) {
       const targetId = actorId.slice("user:".length);
       const memberIds = new Set<string>([room.ownerId, ...room.members.map(member => member.userId)]);
@@ -430,11 +436,14 @@ export class Rooms {
       return;
     }
     if (actorId.startsWith("host:")) {
-      this.assertHostAllowed(room, actorId.slice("host:".length));
+      const hostId = actorId.slice("host:".length);
+      if (!hostId) throw badRequest("Invalid host actor");
+      this.assertHostAllowed(room, hostId);
       return;
     }
-    const agentMatch = /^agent:([^:]+):(.+)$/.exec(actorId);
-    if (agentMatch) {
+    if (actorId.startsWith("agent:")) {
+      const agentMatch = /^agent:([^:]+):(.+)$/.exec(actorId);
+      if (!agentMatch) throw badRequest("Invalid agent actor");
       this.assertHostAllowed(room, agentMatch[1]);
       return;
     }
@@ -513,10 +522,25 @@ export class Rooms {
 function validateSubordinates(value: unknown): void {
   if (value === undefined) return;
   if (!Array.isArray(value)) throw badRequest("Invalid subordinates");
+  if (value.length > 64) throw badRequest("Слишком много подчинённых в команде");
   for (const entry of value) {
-    if (typeof entry === "string") continue;
-    if (entry && typeof entry === "object" && !Array.isArray(entry) &&
-        typeof (entry as { harness?: unknown }).harness === "string") continue;
+    if (typeof entry === "string") {
+      if (!entry.trim() || entry.length > 200) throw badRequest("Invalid subordinates entry");
+      continue;
+    }
+    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+      const rec = entry as { harness?: unknown; hostId?: unknown; agentId?: unknown };
+      if (typeof rec.harness !== "string" || !rec.harness.trim() || rec.harness.length > 120) {
+        throw badRequest("Invalid subordinates entry");
+      }
+      if (rec.hostId !== undefined && (typeof rec.hostId !== "string" || !rec.hostId.trim() || rec.hostId.length > 120)) {
+        throw badRequest("Invalid subordinates entry");
+      }
+      if (rec.agentId !== undefined && (typeof rec.agentId !== "string" || !rec.agentId.trim() || rec.agentId.length > 120)) {
+        throw badRequest("Invalid subordinates entry");
+      }
+      continue;
+    }
     throw badRequest("Invalid subordinates entry");
   }
 }

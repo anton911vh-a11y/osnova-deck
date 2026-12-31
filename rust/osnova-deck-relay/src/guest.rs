@@ -12,7 +12,10 @@ use crate::store::{
     constant_time_eq, now_ms, random_id, random_token, sha256_hex, GuestLinkRecord,
     GuestMessageRequest,
 };
-use crate::{api_error, authenticate, send_cmd, AppState};
+use crate::{
+    api_error, authenticate, check_rate_limit, client_ip, send_cmd, unwrap_list, AppState, PeerIp,
+    RATE_WINDOW_MS,
+};
 
 pub const DEFAULT_GUEST_TTL_MS: u64 = 24 * 3600 * 1000; // 24 hours
 pub const MAX_GUEST_TTL_MS: u64 = 24 * 3600 * 1000;
@@ -379,8 +382,14 @@ pub async fn dismiss_guest_request(
 /// Public capability-gated read-only view for guests (no account required; no diffs or filesystem access).
 pub async fn guest_view_json(
     State(state): State<Arc<AppState>>,
+    peer: PeerIp,
+    headers: HeaderMap,
     AxumPath(token): AxumPath<String>,
 ) -> Response {
+    let ip = client_ip(&headers, peer);
+    if let Err(resp) = check_rate_limit(&state, &format!("guest:view:{ip}"), 60, RATE_WINDOW_MS) {
+        return resp;
+    }
     let token_hash = sha256_hex(token.trim());
     let now = now_ms();
     let meta = {
@@ -424,8 +433,8 @@ pub async fn guest_view_json(
         )
         .await
         {
-            if let Some(arr) = live.get("messages").and_then(Value::as_array) {
-                messages = arr.clone();
+            if live.is_array() || live.get("messages").is_some_and(Value::is_array) {
+                messages = unwrap_list(&live, "messages");
             }
         }
     }
@@ -443,9 +452,15 @@ pub async fn guest_view_json(
 /// Guest submits a message -> queued for owner approval (`202 Accepted`), never runs immediately!
 pub async fn guest_submit_message(
     State(state): State<Arc<AppState>>,
+    peer: PeerIp,
+    headers: HeaderMap,
     AxumPath(token): AxumPath<String>,
     Json(body): Json<Value>,
 ) -> Response {
+    let ip = client_ip(&headers, peer);
+    if let Err(resp) = check_rate_limit(&state, &format!("guest:msg:{ip}"), 20, RATE_WINDOW_MS) {
+        return resp;
+    }
     let token_hash = sha256_hex(token.trim());
     let now = now_ms();
     let text = body

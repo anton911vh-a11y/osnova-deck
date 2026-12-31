@@ -57,13 +57,21 @@ async function run(config: HostConfig, home: string): Promise<void> {
     const rooms = new Map<string, RoomSpace>();
     const roomSpace = (roomId: string): RoomSpace => {
       let space = rooms.get(roomId);
-      if (!space) {
-        space = new RoomSpace(home, roomId);
+      if (space) {
+        rooms.delete(roomId);
         rooms.set(roomId, space);
+        return space;
       }
+      space = new RoomSpace(home, roomId);
+      if (rooms.size >= 256) {
+        const oldest = rooms.keys().next().value;
+        if (oldest && !queued.has(oldest)) rooms.delete(oldest);
+      }
+      rooms.set(roomId, space);
       return space;
     };
-    const dsh = new DshWebSupervisor();
+    const allowedUiPorts = new Set<number>();
+    const dsh = new DshWebSupervisor(closedPort => allowedUiPorts.delete(closedPort));
     const acp = new AcpManager(home, config.allowedWorkspaces, (id, value, error) => registry.status(id, value, error), logger,
       undefined, event => emit("agent.notification", event), () => dsh.stop());
     const exec = new ExecManager(config.hostId, home, config.allowedWorkspaces, (topic, payload) => emit(topic, payload),
@@ -89,7 +97,6 @@ async function run(config: HostConfig, home: string): Promise<void> {
     });
     acp.setAutoContinue(autoContinue);
     autoContinue.restore();
-    const allowedUiPorts = new Set<number>();
     const tunnel = new Tunnel(config, {
       info,
       frame: handle,

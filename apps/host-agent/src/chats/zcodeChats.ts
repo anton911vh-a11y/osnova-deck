@@ -104,6 +104,7 @@ export class ZCodeChats implements CustomChatBackend {
   private readonly file: string;
   private sessions = new Map<string, StoredZcodeSession>();
   private readonly active = new Map<string, ActiveZcodeRun>();
+  private readonly starting = new Set<string>();
   private readonly pendingBranchPrefix = new Map<string, string>();
   private readonly sessionModes = new Map<string, PermissionMode>();
 
@@ -221,6 +222,7 @@ export class ZCodeChats implements CustomChatBackend {
   async open(chatId: string): Promise<ChatOpenResult> {
     const session = this.sessions.get(chatId);
     if (!session) throw new Error("Чат ZCode не найден");
+    if (this.opts.validateCwd) await this.opts.validateCwd(session.cwd);
     const mode = this.currentPermissionMode(chatId);
     return {
       sessionId: session.id,
@@ -321,7 +323,18 @@ export class ZCodeChats implements CustomChatBackend {
   async prompt(sessionId: string, blocks: unknown[]): Promise<{ stopReason: "end_turn" | "cancelled" | "error"; error?: string }> {
     const session = this.sessions.get(sessionId);
     if (!session) throw new Error("Чат ZCode не найден");
-    const staged = await stageAttachments(this.deckHome, blocks, "claude");
+    if (this.active.has(sessionId) || this.starting.has(sessionId)) {
+      throw new Error("ZCode уже отвечает в этом чате");
+    }
+    this.starting.add(sessionId);
+    let staged: { blocks: unknown[]; stagedPaths: string[] };
+    try {
+      if (this.opts.validateCwd) await this.opts.validateCwd(session.cwd);
+      staged = await stageAttachments(this.deckHome, blocks, "claude");
+    } catch (error) {
+      this.starting.delete(sessionId);
+      throw error;
+    }
     const textParts: string[] = [];
     const attachPaths: string[] = [...staged.stagedPaths];
     for (const block of asArray(staged.blocks).map(asRecord)) {
@@ -331,6 +344,7 @@ export class ZCodeChats implements CustomChatBackend {
     }
     const rawPrompt = textParts.join("\n").trim();
     if (!rawPrompt && !attachPaths.length) {
+      this.starting.delete(sessionId);
       return { stopReason: "error", error: "Пустое сообщение" };
     }
 
@@ -387,12 +401,16 @@ export class ZCodeChats implements CustomChatBackend {
         windowsVerbatimArguments: prepared.windowsVerbatimArguments,
       });
     } catch (error) {
+      this.starting.delete(sessionId);
       const errMsg = error instanceof Error ? error.message : String(error);
       this.opts.onTurnFinished?.(sessionId, "error");
       return { stopReason: "error", error: errMsg };
     }
     const run: ActiveZcodeRun = { child, cancelled: false };
     this.active.set(sessionId, run);
+    this.starting.delete(sessionId);
+    child.stdin.on("error", () => {});
+    child.stdin.end();
 
     let assistantText = "";
     let thinkingText = "";
@@ -427,18 +445,22 @@ export class ZCodeChats implements CustomChatBackend {
       for (const line of lines) handleLine(line);
     });
     child.stderr.on("data", (chunk: Buffer) => {
-      stderrText += chunk.toString("utf8");
+      stderrText = (stderrText + chunk.toString("utf8")).slice(-16_384);
     });
 
-    const exitCode = await new Promise<number | null>(resolve => {
-      child.once("error", err => {
-        stderrText += "\n" + err.message;
-        resolve(1);
+    let exitCode: number | null = null;
+    try {
+      exitCode = await new Promise<number | null>(resolve => {
+        child.once("error", err => {
+          stderrText = (stderrText + "\n" + err.message).slice(-16_384);
+          resolve(1);
+        });
+        child.once("close", code => resolve(code));
       });
-      child.once("close", code => resolve(code));
-    });
-    if (stdoutBuf.trim()) handleLine(stdoutBuf);
-    this.active.delete(sessionId);
+      if (stdoutBuf.trim()) handleLine(stdoutBuf);
+    } finally {
+      if (this.active.get(sessionId) === run) this.active.delete(sessionId);
+    }
 
     const stopReason: "end_turn" | "cancelled" | "error" = run.cancelled
       ? "cancelled"

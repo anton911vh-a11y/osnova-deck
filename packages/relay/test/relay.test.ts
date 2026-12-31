@@ -1834,4 +1834,59 @@ describe("relay API and tunnel", () => {
     expect(updatedRoom.team.subordinates ?? []).toEqual([]);
   });
 
+  it("blocks unauthorized triggerLeader before posting message, clamps message/event limits, and validates subordinate shapes", async () => {
+    const env = await setup();
+    const owner = await env.register();
+    const member = await env.register({ email: "m2@example.com", password: "example password", displayName: "Member2" });
+    const ownerHost = await env.pair(owner.accessToken);
+    const memberHost = await env.pair(member.accessToken);
+
+    const postedMessages: unknown[] = [];
+    const seenLimits: number[] = [];
+    await fakeHost(env, ownerHost, (frame, send) => {
+      if (frame.type !== "cmd") return;
+      const p = (frame.payload ?? {}) as Record<string, unknown>;
+      if (frame.cmd === "rooms.messages.post") {
+        postedMessages.push(p);
+        return send({ type: "cmd.result", id: frame.id, ok: true, payload: { id: "m1", ...p } });
+      }
+      if (frame.cmd === "rooms.messages.list" || frame.cmd === "rooms.events.list") {
+        seenLimits.push(Number(p.limit));
+        return send({ type: "cmd.result", id: frame.id, ok: true, payload: [] });
+      }
+      send({ type: "cmd.result", id: frame.id, ok: true, payload: {} });
+    });
+
+    const room = (await body<{ room: { id: string } }>(
+      await env.api("/v1/rooms", "POST", { name: "GuardRoom", projectPath: "/work", hostId: ownerHost.hostId }, owner.accessToken),
+    )).room;
+    expect((await env.api(`/v1/rooms/${room.id}/members`, "POST", { userId: member.user.id }, owner.accessToken)).status).toBe(200);
+    expect((await env.api(`/v1/rooms/${room.id}/join`, "POST", {}, member.accessToken)).status).toBe(200);
+
+    // Non-admin triggerLeader: true must fail with 403 WITHOUT posting a message to the room host.
+    const deniedMsg = await env.api(`/v1/rooms/${room.id}/messages`, "POST", { text: "Run leader!", triggerLeader: true }, member.accessToken);
+    expect(deniedMsg.status).toBe(403);
+    expect(postedMessages).toHaveLength(0);
+
+    // Query limits are clamped to [1, 500] and non-numeric values fall back to 100.
+    expect((await env.api(`/v1/rooms/${room.id}/messages?limit=-50`, "GET", undefined, owner.accessToken)).status).toBe(200);
+    expect((await env.api(`/v1/rooms/${room.id}/events?limit=999999`, "GET", undefined, owner.accessToken)).status).toBe(200);
+    expect((await env.api(`/v1/rooms/${room.id}/messages?limit=abc`, "GET", undefined, owner.accessToken)).status).toBe(200);
+    expect(seenLimits).toEqual([1, 500, 100]);
+
+    // Malformed subordinate objects return 400 (never 500) and unconsented hostId without agentId returns 403.
+    expect((await env.api(`/v1/rooms/${room.id}/team`, "POST", {
+      mode: "manual",
+      subordinates: [{ harness: "codex", hostId: 123, agentId: 456 }],
+    }, owner.accessToken)).status).toBe(400);
+    expect((await env.api(`/v1/rooms/${room.id}/team`, "POST", {
+      mode: "manual",
+      subordinates: [{ harness: "codex", hostId: memberHost.hostId }],
+    }, owner.accessToken)).status).toBe(403);
+    expect((await env.api(`/v1/rooms/${room.id}/team`, "POST", {
+      mode: "manual",
+      leader: "agent:missingColon",
+    }, owner.accessToken)).status).toBe(400);
+  });
+
 });

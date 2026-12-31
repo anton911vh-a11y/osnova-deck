@@ -297,4 +297,45 @@ describe("leader engine planning", () => {
     expect(attempts).toBe(1);
   });
 
+  it("prevents duplicate concurrent starts across async room context loading and fails subtasks when a worker host is deleted", async () => {
+    let createdCount = 0;
+    const finished: Array<Record<string, unknown>> = [];
+    const roomObj: Room = {
+      id: "room_race", name: "Race", projectPath: "/work", ownerId: "u1", hostId: "h1",
+      members: [{ userId: "u1", displayName: "Owner", email: "o@example.com", role: "owner", joinedAt: "2026-01-01T00:00:00.000Z" }],
+      invitations: [],
+      hostConsents: { h1: "2026-01-01T00:00:00.000Z", h2: "2026-01-01T00:00:00.000Z" },
+      team: { mode: "manual", members: [actor("h2", "claude")] },
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    const engine = new LeaderEngine({
+      room: id => (id === "room_race" ? roomObj : undefined),
+      hosts: () => hosts,
+      roomCommand: async (_roomId, cmd, payload) => {
+        if (cmd === "rooms.knowledge.list") {
+          await new Promise(resolve => setTimeout(resolve, 30));
+          return [];
+        }
+        if (cmd === "rooms.tasks.create") return { taskId: `rtask-00020${++createdCount}` };
+        if (cmd === "rooms.tasks.finish") { finished.push(payload); return { ok: true }; }
+        return { ok: true };
+      },
+      createTask: async () => ({ taskId: `exec-race-${createdCount}` }),
+    });
+
+    const [first, second] = await Promise.all([
+      engine.start(roomObj, { id: "rtask-000200", title: "Concurrent task" }),
+      engine.start(roomObj, { id: "rtask-000200", title: "Concurrent task" }),
+    ]);
+    expect([first.started, second.started].sort()).toEqual([false, true]);
+    expect([first.reason, second.reason]).toContain("already-running");
+    expect(createdCount).toBe(1);
+    expect(engine.isRunning("room_race", "rtask-000200")).toBe(true);
+
+    // Deleting worker host h2 fails the running subtask and finalizes the parent run instead of hanging.
+    engine.purgeHost("h2");
+    await vi.waitFor(() => expect(engine.isRunning("room_race", "rtask-000200")).toBe(false));
+    expect(finished.some(item => item.taskId === "rtask-000200" && item.outcome === "error")).toBe(true);
+  });
+
 });

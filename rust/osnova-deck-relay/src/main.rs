@@ -46,7 +46,25 @@ fn encode_query_component(input: &str) -> String {
 const CONTRACT_VERSION: &str = "1";
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const DUMMY_PASSWORD_SALT: &str = "osnova-deck-missing-user";
-const RATE_WINDOW_MS: u64 = 60_000;
+pub(crate) const RATE_WINDOW_MS: u64 = 60_000;
+
+pub(crate) fn unwrap_list(raw: &Value, field: &str) -> Vec<Value> {
+    if let Some(arr) = raw.as_array() {
+        return arr.clone();
+    }
+    raw.get(field)
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn generate_readable_password() -> String {
+    const CHARS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+    let mut rng = rand::thread_rng();
+    (0..12)
+        .map(|_| CHARS[rng.gen_range(0..CHARS.len())] as char)
+        .collect()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RegistrationMode {
@@ -261,7 +279,7 @@ fn issue_host_connect_code(state: &AppState, host_id: &str, created_by: &str) ->
     }))
 }
 
-struct PeerIp(Option<SocketAddr>);
+pub(crate) struct PeerIp(Option<SocketAddr>);
 
 impl<S: Send + Sync> axum::extract::FromRequestParts<S> for PeerIp {
     type Rejection = std::convert::Infallible;
@@ -279,7 +297,7 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for PeerIp {
     }
 }
 
-fn client_ip(headers: &HeaderMap, PeerIp(peer): PeerIp) -> String {
+pub(crate) fn client_ip(headers: &HeaderMap, PeerIp(peer): PeerIp) -> String {
     let peer_ip = peer.map(|addr| addr.ip());
     if std::env::var("TRUST_PROXY").ok().as_deref() == Some("true")
         && peer_ip.map(|ip| ip.is_loopback()).unwrap_or(false)
@@ -299,7 +317,7 @@ fn client_ip(headers: &HeaderMap, PeerIp(peer): PeerIp) -> String {
         .unwrap_or_else(|| "local".to_string())
 }
 
-fn check_rate_limit(state: &AppState, key: &str, max_requests: usize, window_ms: u64) -> Result<(), Response> {
+pub(crate) fn check_rate_limit(state: &AppState, key: &str, max_requests: usize, window_ms: u64) -> Result<(), Response> {
     let now = now_ms();
     let cutoff = now.saturating_sub(window_ms);
     let mut map = state.rate_limits.lock_safe();
@@ -330,8 +348,7 @@ pub(crate) async fn send_cmd(
 ) -> Result<Value, Response> {
     let tx = state
         .tunnels
-        .lock()
-        .unwrap()
+        .lock_safe()
         .get(host_id)
         .cloned()
         .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "host-offline", "Host is offline"))?;
@@ -679,11 +696,215 @@ async fn admin_users(State(state): State<Arc<AppState>>, headers: HeaderMap) -> 
     Json(json!({ "users": users })).into_response()
 }
 
+async fn admin_create_user(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let actor = match authenticate(&state, &headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    if actor.role != "admin" {
+        return api_error(StatusCode::FORBIDDEN, "forbidden", "Admin access required");
+    }
+    let email = body
+        .get("email")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !email.contains('@') || email.len() > 254 {
+        return api_error(StatusCode::BAD_REQUEST, "bad-request", "Invalid email");
+    }
+    if let Some(raw_pw) = body.get("password") {
+        if !raw_pw.is_null() && !raw_pw.is_string() {
+            return api_error(StatusCode::BAD_REQUEST, "bad-request", "Invalid password");
+        }
+    }
+    let provided_pw = body
+        .get("password")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    let password = provided_pw.unwrap_or_else(generate_readable_password);
+    if password.len() < 8 || password.len() > 1024 {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "bad-request",
+            "Password must have at least 8 characters",
+        );
+    }
+    let display_name = body
+        .get("displayName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(128).collect::<String>())
+        .unwrap_or_else(|| email.split('@').next().unwrap_or(&email).to_string());
+
+    let salt = random_token();
+    let salt_for_hash = salt.clone();
+    let pw_for_hash = password.clone();
+    let Ok(password_hash) = tokio::task::spawn_blocking(move || hash_password(&pw_for_hash, &salt_for_hash)).await else {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Password hashing failed");
+    };
+    let mut store = state.store.lock_safe();
+    if store.data.users.iter().any(|u| u.email == email) {
+        return api_error(StatusCode::CONFLICT, "conflict", "Email is already registered");
+    }
+    let created = UserRecord {
+        id: random_id("u"),
+        email,
+        display_name,
+        role: "user".to_string(),
+        password_salt: salt,
+        password_hash,
+        created_at: now_iso(),
+    };
+    let view = json!({
+        "id": created.id,
+        "email": created.email,
+        "displayName": created.display_name,
+        "role": created.role,
+        "createdAt": created.created_at,
+        "hostCount": 0,
+    });
+    store.data.users.push(created);
+    if let Err(err) = store.save() {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &err.to_string());
+    }
+    (StatusCode::CREATED, Json(json!({ "user": view, "password": password }))).into_response()
+}
+
+async fn admin_reset_password(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(target_user_id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let actor = match authenticate(&state, &headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    if actor.role != "admin" {
+        return api_error(StatusCode::FORBIDDEN, "forbidden", "Admin access required");
+    }
+    if let Some(raw_pw) = body.get("password") {
+        if !raw_pw.is_null() && !raw_pw.is_string() {
+            return api_error(StatusCode::BAD_REQUEST, "bad-request", "Invalid password");
+        }
+    }
+    let provided_pw = body
+        .get("password")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    let password = provided_pw.unwrap_or_else(generate_readable_password);
+    if password.len() < 8 || password.len() > 1024 {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "bad-request",
+            "Password must have at least 8 characters",
+        );
+    }
+    let salt = random_token();
+    let salt_for_hash = salt.clone();
+    let pw_for_hash = password.clone();
+    let Ok(password_hash) = tokio::task::spawn_blocking(move || hash_password(&pw_for_hash, &salt_for_hash)).await else {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Password hashing failed");
+    };
+    let mut store = state.store.lock_safe();
+    let host_count = store.data.hosts.iter().filter(|h| h.owner_id == target_user_id).count();
+    let Some(target) = store.data.users.iter_mut().find(|u| u.id == target_user_id) else {
+        return api_error(StatusCode::NOT_FOUND, "not-found", "User not found");
+    };
+    target.password_salt = salt;
+    target.password_hash = password_hash;
+    let view = json!({
+        "id": target.id,
+        "email": target.email,
+        "displayName": target.display_name,
+        "role": target.role,
+        "createdAt": target.created_at,
+        "hostCount": host_count,
+    });
+    store.data.sessions.retain(|s| s.user_id != target_user_id);
+    if let Err(err) = store.save() {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &err.to_string());
+    }
+    Json(json!({ "user": view, "password": password })).into_response()
+}
+
+async fn admin_delete_user(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(target_user_id): AxumPath<String>,
+) -> Response {
+    let actor = match authenticate(&state, &headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    if actor.role != "admin" {
+        return api_error(StatusCode::FORBIDDEN, "forbidden", "Admin access required");
+    }
+    if target_user_id == actor.id {
+        return api_error(StatusCode::BAD_REQUEST, "bad-request", "Cannot delete the administrator account");
+    }
+    let removed_hosts: Vec<String> = {
+        let mut store = state.store.lock_safe();
+        let Some(target) = store.data.users.iter().find(|u| u.id == target_user_id) else {
+            return api_error(StatusCode::NOT_FOUND, "not-found", "User not found");
+        };
+        if target.role == "admin" {
+            return api_error(StatusCode::BAD_REQUEST, "bad-request", "Cannot delete the administrator account");
+        }
+        let host_ids: Vec<String> = store
+            .data
+            .hosts
+            .iter()
+            .filter(|h| h.owner_id == target_user_id)
+            .map(|h| h.id.clone())
+            .collect();
+        store.data.users.retain(|u| u.id != target_user_id);
+        store.data.sessions.retain(|s| s.user_id != target_user_id);
+        store.data.pairing_codes.retain(|p| p.owner_id != target_user_id);
+        store.data.hosts.retain(|h| h.owner_id != target_user_id);
+        for host in &mut store.data.hosts {
+            host.members.retain(|m| m.user_id != target_user_id);
+        }
+        store
+            .data
+            .host_connect_codes
+            .retain(|c| !host_ids.contains(&c.host_id) && c.created_by != target_user_id);
+        store.data.rooms.retain(|r| r.owner_id != target_user_id && !host_ids.contains(&r.host_id));
+        for room in &mut store.data.rooms {
+            room.members.retain(|m| m.get("userId").and_then(Value::as_str) != Some(target_user_id.as_str()));
+            room.invitations.retain(|i| i.get("userId").and_then(Value::as_str) != Some(target_user_id.as_str()));
+        }
+        store.data.guest_links.retain(|l| l.owner_id != target_user_id);
+        if let Err(err) = store.save() {
+            return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &err.to_string());
+        }
+        host_ids
+    };
+    let mut tunnels = state.tunnels.lock_safe();
+    for hid in removed_hosts {
+        if let Some(tx) = tunnels.remove(&hid) {
+            let _ = tx.send(String::new());
+        }
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
 async fn create_pairing_code(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let user = match authenticate(&state, &headers) {
         Ok(u) => u,
         Err(resp) => return resp,
     };
+    if let Err(resp) = check_rate_limit(&state, &format!("pairing:codes:{}", user.id), 10, RATE_WINDOW_MS) {
+        return resp;
+    }
     let code = new_pair_code();
     let expires_at_ms = now_ms() + 600_000;
     let mut store = state.store.lock_safe();
@@ -1106,16 +1327,18 @@ async fn host_user_connect_code(
     if let Err(resp) = check_rate_limit(&state, &format!("user-cc:{}", user.id), 20, RATE_WINDOW_MS) {
         return resp;
     }
-    let is_owner = state
+    let role = state
         .store
-        .lock()
-        .unwrap()
+        .lock_safe()
         .data
         .hosts
         .iter()
-        .any(|h| h.id == host_id && h.owner_id == user.id);
-    if !is_owner {
-        return api_error(StatusCode::FORBIDDEN, "forbidden", "Only host owner can create a connect code");
+        .find(|h| h.id == host_id)
+        .and_then(|h| can_access_host(h, &user.id));
+    match role {
+        None => return api_error(StatusCode::NOT_FOUND, "not-found", "Host not found"),
+        Some("owner") => {}
+        Some(_) => return api_error(StatusCode::FORBIDDEN, "forbidden", "Only host owner can create a connect code"),
     }
     match issue_host_connect_code(&state, &host_id, &user.id) {
         Ok(val) => (StatusCode::CREATED, Json(val)).into_response(),
@@ -1309,8 +1532,7 @@ async fn host_cmd_proxy(
     };
     let can_access = state
         .store
-        .lock()
-        .unwrap()
+        .lock_safe()
         .data
         .hosts
         .iter()
@@ -1392,6 +1614,259 @@ async fn host_chat_handoff(State(state): State<Arc<AppState>>, headers: HeaderMa
     host_cmd_proxy(state, headers, host_id, "chats.handoff", body).await
 }
 
+async fn host_detail_get(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(host_id): AxumPath<String>,
+) -> Response {
+    let user = match authenticate(&state, &headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    let store = state.store.lock_safe();
+    let Some(host) = store.data.hosts.iter().find(|h| h.id == host_id && can_access_host(h, &user.id).is_some()) else {
+        return api_error(StatusCode::NOT_FOUND, "not-found", "Host not found");
+    };
+    let online = state.tunnels.lock_safe().contains_key(&host_id);
+    Json(json!({ "host": host_summary_json(host, &store.data.users, online, &user.id) })).into_response()
+}
+
+async fn host_detail_patch(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(host_id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let user = match authenticate(&state, &headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    let has_name = body.get("name").is_some();
+    let has_multi = body.get("multiUser").is_some();
+    if !has_name && !has_multi {
+        return api_error(StatusCode::BAD_REQUEST, "bad-request", "Specify name or multiUser");
+    }
+    let next_name = if has_name {
+        let Some(n) = body.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty() && s.len() <= 256) else {
+            return api_error(StatusCode::BAD_REQUEST, "bad-request", "Invalid host name");
+        };
+        Some(n.to_string())
+    } else {
+        None
+    };
+    let next_multi = if has_multi {
+        let Some(m) = body.get("multiUser").and_then(Value::as_bool) else {
+            return api_error(StatusCode::BAD_REQUEST, "bad-request", "multiUser must be a boolean");
+        };
+        Some(m)
+    } else {
+        None
+    };
+    let mut store = state.store.lock_safe();
+    let Some(idx) = store.data.hosts.iter().position(|h| h.id == host_id) else {
+        return api_error(StatusCode::NOT_FOUND, "not-found", "Host not found");
+    };
+    match can_access_host(&store.data.hosts[idx], &user.id) {
+        None => return api_error(StatusCode::NOT_FOUND, "not-found", "Host not found"),
+        Some("owner") => {}
+        Some(_) => return api_error(StatusCode::FORBIDDEN, "forbidden", "Only host owner can update host"),
+    }
+    if let Some(n) = next_name {
+        store.data.hosts[idx].name = n;
+    }
+    if let Some(m) = next_multi {
+        store.data.hosts[idx].multi_user = m;
+    }
+    if let Err(err) = store.save() {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &err.to_string());
+    }
+    let online = state.tunnels.lock_safe().contains_key(&host_id);
+    Json(json!({ "host": host_summary_json(&store.data.hosts[idx], &store.data.users, online, &user.id) })).into_response()
+}
+
+async fn host_detail_delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(host_id): AxumPath<String>,
+) -> Response {
+    let user = match authenticate(&state, &headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    {
+        let mut store = state.store.lock_safe();
+        let Some(idx) = store.data.hosts.iter().position(|h| h.id == host_id) else {
+            return api_error(StatusCode::NOT_FOUND, "not-found", "Host not found");
+        };
+        match can_access_host(&store.data.hosts[idx], &user.id) {
+            None => return api_error(StatusCode::NOT_FOUND, "not-found", "Host not found"),
+            Some("owner") => {}
+            Some(_) => return api_error(StatusCode::FORBIDDEN, "forbidden", "Only host owner can delete host"),
+        }
+        store.data.hosts.remove(idx);
+        store.data.host_connect_codes.retain(|c| c.host_id != host_id);
+        if let Err(err) = store.save() {
+            return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &err.to_string());
+        }
+    }
+    if let Some(tx) = state.tunnels.lock_safe().remove(&host_id) {
+        let _ = tx.send(String::new());
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn host_git_summary(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(host_id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let Some(cwd) = body.get("cwd").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+        return api_error(StatusCode::BAD_REQUEST, "bad-request", "Invalid cwd");
+    };
+    host_cmd_proxy(state, headers, host_id, "git.summary", json!({ "cwd": cwd })).await
+}
+
+async fn host_agents_list(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(host_id): AxumPath<String>,
+) -> Response {
+    let user = match authenticate(&state, &headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    let can_access = state
+        .store
+        .lock_safe()
+        .data
+        .hosts
+        .iter()
+        .any(|h| h.id == host_id && can_access_host(h, &user.id).is_some());
+    if !can_access {
+        return api_error(StatusCode::NOT_FOUND, "not-found", "Host not found");
+    }
+    match send_cmd(&state, &host_id, "agents.list", json!({})).await {
+        Ok(res) => {
+            if let Some(agents) = res.get("agents").and_then(Value::as_array) {
+                let mut store = state.store.lock_safe();
+                if let Some(host_rec) = store.data.hosts.iter_mut().find(|h| h.id == host_id) {
+                    host_rec.agents = agents.clone();
+                    let _ = store.save();
+                }
+            }
+            Json(res).into_response()
+        }
+        Err(resp) => resp,
+    }
+}
+
+fn require_host_owner(state: &AppState, headers: &HeaderMap, host_id: &str) -> Result<UserView, Response> {
+    let user = authenticate(state, headers)?;
+    let role = state
+        .store
+        .lock_safe()
+        .data
+        .hosts
+        .iter()
+        .find(|h| h.id == host_id)
+        .and_then(|h| can_access_host(h, &user.id));
+    match role {
+        None => Err(api_error(StatusCode::NOT_FOUND, "not-found", "Host not found")),
+        Some("owner") => Ok(user),
+        Some(_) => Err(api_error(StatusCode::FORBIDDEN, "forbidden", "Only host owner can perform this action")),
+    }
+}
+
+async fn host_agents_add(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(host_id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    if let Err(resp) = require_host_owner(&state, &headers, &host_id) {
+        return resp;
+    }
+    let kind = body.get("kind").and_then(Value::as_str).unwrap_or("");
+    let name = body.get("name").and_then(Value::as_str).unwrap_or("").trim();
+    let command = body.get("command").and_then(Value::as_str).unwrap_or("").trim();
+    if name.is_empty() || command.is_empty() || (kind != "acp" && kind != "exec") {
+        return api_error(StatusCode::BAD_REQUEST, "bad-request", "Valid name, command, and kind (acp|exec) required");
+    }
+    match send_cmd(&state, &host_id, "agents.add", body).await {
+        Ok(res) => (StatusCode::CREATED, Json(res)).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+async fn host_agent_update(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((host_id, agent_id)): AxumPath<(String, String)>,
+    Json(patch): Json<Value>,
+) -> Response {
+    if let Err(resp) = require_host_owner(&state, &headers, &host_id) {
+        return resp;
+    }
+    match send_cmd(&state, &host_id, "agents.update", json!({ "agentId": agent_id, "patch": patch })).await {
+        Ok(res) => Json(res).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+async fn host_agent_delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((host_id, agent_id)): AxumPath<(String, String)>,
+) -> Response {
+    if let Err(resp) = require_host_owner(&state, &headers, &host_id) {
+        return resp;
+    }
+    match send_cmd(&state, &host_id, "agents.remove", json!({ "agentId": agent_id })).await {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(resp) => resp,
+    }
+}
+
+async fn host_agent_start(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((host_id, agent_id)): AxumPath<(String, String)>,
+) -> Response {
+    let user = match authenticate(&state, &headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    let can_access = state
+        .store
+        .lock_safe()
+        .data
+        .hosts
+        .iter()
+        .any(|h| h.id == host_id && can_access_host(h, &user.id).is_some());
+    if !can_access {
+        return api_error(StatusCode::NOT_FOUND, "not-found", "Host not found");
+    }
+    match send_cmd(&state, &host_id, "agent.start", json!({ "agentId": agent_id })).await {
+        Ok(res) => (StatusCode::ACCEPTED, Json(res)).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+async fn host_agent_stop(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((host_id, agent_id)): AxumPath<(String, String)>,
+) -> Response {
+    if let Err(resp) = require_host_owner(&state, &headers, &host_id) {
+        return resp;
+    }
+    match send_cmd(&state, &host_id, "agent.stop", json!({ "agentId": agent_id })).await {
+        Ok(res) => (StatusCode::ACCEPTED, Json(res)).into_response(),
+        Err(resp) => resp,
+    }
+}
+
 async fn host_rescan(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1403,8 +1878,7 @@ async fn host_rescan(
     };
     let can_access = state
         .store
-        .lock()
-        .unwrap()
+        .lock_safe()
         .data
         .hosts
         .iter()
@@ -1438,8 +1912,7 @@ async fn host_workspaces(
     };
     let can_access = state
         .store
-        .lock()
-        .unwrap()
+        .lock_safe()
         .data
         .hosts
         .iter()
@@ -1465,8 +1938,7 @@ async fn host_workspaces_update(
     };
     let role = state
         .store
-        .lock()
-        .unwrap()
+        .lock_safe()
         .data
         .hosts
         .iter()
@@ -1495,8 +1967,7 @@ async fn host_workspaces_browse(
     };
     let role = state
         .store
-        .lock()
-        .unwrap()
+        .lock_safe()
         .data
         .hosts
         .iter()
@@ -1534,8 +2005,7 @@ async fn host_logs(
     };
     let role = state
         .store
-        .lock()
-        .unwrap()
+        .lock_safe()
         .data
         .hosts
         .iter()
@@ -1591,7 +2061,17 @@ async fn create_room(
         return api_error(StatusCode::BAD_REQUEST, "bad-request", "Room name and projectPath are required");
     }
     let mut store = state.store.lock_safe();
-    let requested_host = body.get("hostId").and_then(Value::as_str).unwrap_or("");
+    let fallback_from_array = body
+        .get("hostIds")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.iter().find_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty())));
+    let requested_host = body
+        .get("hostId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(fallback_from_array)
+        .unwrap_or("");
     let host_id = if !requested_host.is_empty() {
         if !store.data.hosts.iter().any(|h| h.id == requested_host && h.owner_id == user.id) {
             return api_error(StatusCode::BAD_REQUEST, "bad-request", "Invalid hostId");
@@ -1759,49 +2239,384 @@ async fn join_room(
     Json(json!({ "room": view })).into_response()
 }
 
-async fn room_proxy_list(
-    state: Arc<AppState>,
+async fn room_detail_get(
+    State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    room_id: String,
-    cmd: &str,
-    payload: Value,
+    AxumPath(room_id): AxumPath<String>,
 ) -> Response {
     let user = match authenticate(&state, &headers) {
         Ok(u) => u,
         Err(resp) => return resp,
     };
-    let host_id = {
-        let store = state.store.lock_safe();
-        let Some(room) = store.data.rooms.iter().find(|r| r.id == room_id) else {
-            return api_error(StatusCode::NOT_FOUND, "not-found", "Room not found");
+    let store = state.store.lock_safe();
+    let Some(room) = store.data.rooms.iter().find(|r| r.id == room_id) else {
+        return api_error(StatusCode::NOT_FOUND, "not-found", "Room not found");
+    };
+    if !is_room_member(room, &user.id) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden", "Not a room member");
+    }
+    Json(json!({ "room": room })).into_response()
+}
+
+async fn room_detail_patch(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(room_id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let user = match authenticate(&state, &headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    let mut store = state.store.lock_safe();
+    let Some(room) = store.data.rooms.iter_mut().find(|r| r.id == room_id) else {
+        return api_error(StatusCode::NOT_FOUND, "not-found", "Room not found");
+    };
+    if room.owner_id != user.id {
+        return api_error(StatusCode::FORBIDDEN, "forbidden", "Only room owner can update room");
+    }
+    if let Some(raw_name) = body.get("name") {
+        let Some(name) = raw_name.as_str().map(str::trim).filter(|s| !s.is_empty() && s.len() <= 256) else {
+            return api_error(StatusCode::BAD_REQUEST, "bad-request", "Invalid room name");
         };
-        if !is_room_member(room, &user.id) {
-            return api_error(StatusCode::FORBIDDEN, "forbidden", "Not a room member");
-        }
-        room.host_id.clone()
+        room.name = name.to_string();
+    }
+    if let Some(raw_path) = body.get("projectPath") {
+        let Some(path) = raw_path.as_str().map(str::trim).filter(|s| !s.is_empty() && s.len() <= 2048) else {
+            return api_error(StatusCode::BAD_REQUEST, "bad-request", "Invalid projectPath");
+        };
+        room.project_path = path.to_string();
+    }
+    let updated = room.clone();
+    if let Err(err) = store.save() {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &err.to_string());
+    }
+    Json(json!({ "room": updated })).into_response()
+}
+
+async fn room_detail_delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(room_id): AxumPath<String>,
+) -> Response {
+    let user = match authenticate(&state, &headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    let mut store = state.store.lock_safe();
+    let Some(idx) = store.data.rooms.iter().position(|r| r.id == room_id) else {
+        return api_error(StatusCode::NOT_FOUND, "not-found", "Room not found");
+    };
+    if store.data.rooms[idx].owner_id != user.id {
+        return api_error(StatusCode::FORBIDDEN, "forbidden", "Only room owner can delete room");
+    }
+    store.data.rooms.remove(idx);
+    if let Err(err) = store.save() {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &err.to_string());
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn room_decline_invitation(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(room_id): AxumPath<String>,
+) -> Response {
+    let user = match authenticate(&state, &headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    let now = now_ms();
+    let mut store = state.store.lock_safe();
+    let Some(room) = store.data.rooms.iter_mut().find(|r| r.id == room_id) else {
+        return api_error(StatusCode::NOT_FOUND, "not-found", "Room not found");
+    };
+    let before = room.invitations.len();
+    room.invitations.retain(|i| {
+        !(i.get("userId").and_then(Value::as_str) == Some(&user.id)
+            && i.get("used").and_then(Value::as_bool) != Some(true)
+            && i.get("expiresAtMs").and_then(Value::as_u64).unwrap_or(0) > now)
+    });
+    if room.invitations.len() == before {
+        return api_error(StatusCode::NOT_FOUND, "not-found", "No active invitation found");
+    }
+    if let Err(err) = store.save() {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &err.to_string());
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn room_leave(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(room_id): AxumPath<String>,
+) -> Response {
+    let user = match authenticate(&state, &headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    let mut store = state.store.lock_safe();
+    let Some(room) = store.data.rooms.iter_mut().find(|r| r.id == room_id) else {
+        return api_error(StatusCode::NOT_FOUND, "not-found", "Room not found");
+    };
+    if !is_room_member(room, &user.id) {
+        return api_error(StatusCode::FORBIDDEN, "forbidden", "Not a room member");
+    }
+    if room.owner_id == user.id {
+        return api_error(StatusCode::BAD_REQUEST, "bad-request", "Room owner cannot leave room");
+    }
+    room.members.retain(|m| m.get("userId").and_then(Value::as_str) != Some(user.id.as_str()));
+    if let Err(err) = store.save() {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &err.to_string());
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn room_remove_member(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((room_id, target_user_id)): AxumPath<(String, String)>,
+) -> Response {
+    let user = match authenticate(&state, &headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    let mut store = state.store.lock_safe();
+    let Some(room) = store.data.rooms.iter_mut().find(|r| r.id == room_id) else {
+        return api_error(StatusCode::NOT_FOUND, "not-found", "Room not found");
+    };
+    if room.owner_id != user.id {
+        return api_error(StatusCode::FORBIDDEN, "forbidden", "Only room owner can remove members");
+    }
+    if room.owner_id == target_user_id {
+        return api_error(StatusCode::BAD_REQUEST, "bad-request", "Cannot remove room owner");
+    }
+    room.members.retain(|m| m.get("userId").and_then(Value::as_str) != Some(target_user_id.as_str()));
+    if let Err(err) = store.save() {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, "internal", &err.to_string());
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+#[derive(serde::Deserialize, Default)]
+struct RoomListQuery {
+    limit: Option<i64>,
+}
+
+async fn room_host_for_member(
+    state: &AppState,
+    headers: &HeaderMap,
+    room_id: &str,
+) -> Result<(UserView, RoomRecord), Response> {
+    let user = authenticate(state, headers)?;
+    let store = state.store.lock_safe();
+    let Some(room) = store.data.rooms.iter().find(|r| r.id == room_id).cloned() else {
+        return Err(api_error(StatusCode::NOT_FOUND, "not-found", "Room not found"));
+    };
+    if !is_room_member(&room, &user.id) {
+        return Err(api_error(StatusCode::FORBIDDEN, "forbidden", "Not a room member"));
+    }
+    Ok((user, room))
+}
+
+async fn room_proxy_list(
+    state: Arc<AppState>,
+    headers: HeaderMap,
+    room_id: String,
+    cmd: &str,
+    field: &str,
+    payload: Value,
+) -> Response {
+    let (_, room) = match room_host_for_member(&state, &headers, &room_id).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
     let mut full = payload;
-    full["roomId"] = Value::String(room_id);
-    match send_cmd(&state, &host_id, cmd, full).await {
-        Ok(res) => Json(res).into_response(),
+    full["roomId"] = Value::String(room.id);
+    match send_cmd(&state, &room.host_id, cmd, full).await {
+        Ok(res) => Json(json!({ field: unwrap_list(&res, field) })).into_response(),
         Err(resp) => resp,
     }
 }
 
 async fn room_tasks_list(State(state): State<Arc<AppState>>, headers: HeaderMap, AxumPath(room_id): AxumPath<String>) -> Response {
-    room_proxy_list(state, headers, room_id, "rooms.tasks.list", json!({})).await
+    room_proxy_list(state, headers, room_id, "rooms.tasks.list", "tasks", json!({})).await
 }
 
-async fn room_messages_list(State(state): State<Arc<AppState>>, headers: HeaderMap, AxumPath(room_id): AxumPath<String>) -> Response {
-    room_proxy_list(state, headers, room_id, "rooms.messages.list", json!({ "limit": 100 })).await
+async fn room_tasks_create(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(room_id): AxumPath<String>,
+    Json(mut body): Json<Value>,
+) -> Response {
+    let (user, room) = match room_host_for_member(&state, &headers, &room_id).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    if !body.is_object() {
+        return api_error(StatusCode::BAD_REQUEST, "bad-request", "Expected a JSON object");
+    }
+    body["roomId"] = Value::String(room.id);
+    body["createdBy"] = Value::String(format!("user:{}", user.id));
+    body["createdByName"] = Value::String(if user.display_name.is_empty() { user.email } else { user.display_name });
+    match send_cmd(&state, &room.host_id, "rooms.tasks.create", body).await {
+        Ok(res) => (StatusCode::CREATED, Json(res)).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+async fn room_messages_list(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(room_id): AxumPath<String>,
+    Query(query): Query<RoomListQuery>,
+) -> Response {
+    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    room_proxy_list(state, headers, room_id, "rooms.messages.list", "messages", json!({ "limit": limit })).await
+}
+
+async fn room_messages_post(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(room_id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let (user, room) = match room_host_for_member(&state, &headers, &room_id).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let text = body.get("text").and_then(Value::as_str).unwrap_or("").trim();
+    if text.is_empty() || text.chars().count() > 16_000 {
+        return api_error(StatusCode::BAD_REQUEST, "bad-request", "Invalid message text");
+    }
+    let role = if room.owner_id == user.id { "owner" } else { "member" };
+    let mut payload = json!({
+        "roomId": room.id,
+        "authorId": user.id,
+        "authorName": if user.display_name.is_empty() { user.email } else { user.display_name },
+        "authorRole": role,
+        "kind": "user",
+        "text": text,
+    });
+    if let Some(tid) = body.get("taskId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        payload["taskId"] = Value::String(tid.to_string());
+    }
+    match send_cmd(&state, &room.host_id, "rooms.messages.post", payload).await {
+        Ok(msg) => (StatusCode::CREATED, Json(json!({ "message": msg }))).into_response(),
+        Err(resp) => resp,
+    }
 }
 
 async fn room_knowledge_list(State(state): State<Arc<AppState>>, headers: HeaderMap, AxumPath(room_id): AxumPath<String>) -> Response {
-    room_proxy_list(state, headers, room_id, "rooms.knowledge.list", json!({})).await
+    room_proxy_list(state, headers, room_id, "rooms.knowledge.list", "entries", json!({})).await
 }
 
-async fn room_events_list(State(state): State<Arc<AppState>>, headers: HeaderMap, AxumPath(room_id): AxumPath<String>) -> Response {
-    room_proxy_list(state, headers, room_id, "rooms.events.list", json!({ "limit": 100 })).await
+fn sanitize_knowledge_filename(title: Option<&str>, explicit: Option<&str>) -> String {
+    let src = explicit
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| title.filter(|s| !s.trim().is_empty()))
+        .unwrap_or("")
+        .trim();
+    let mut cleaned: String = src
+        .chars()
+        .map(|c| if c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | ' ') { c } else { '-' })
+        .collect::<String>()
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .chars()
+        .take(100)
+        .collect();
+    if cleaned.is_empty() || cleaned == "index.json" {
+        cleaned = format!("note-{}", now_ms());
+    }
+    let has_ext = cleaned.to_ascii_lowercase().ends_with(".md") || cleaned.to_ascii_lowercase().ends_with(".txt");
+    if explicit.filter(|s| !s.trim().is_empty()).is_none() && !has_ext {
+        cleaned.push_str(".md");
+    }
+    cleaned
+}
+
+async fn room_knowledge_publish(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(room_id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let (user, room) = match room_host_for_member(&state, &headers, &room_id).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let content = body.get("content").and_then(Value::as_str).unwrap_or("");
+    if content.len() > 512_000 {
+        return api_error(StatusCode::BAD_REQUEST, "bad-request", "Content exceeds size limit");
+    }
+    let title = body.get("title").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let explicit = body.get("filename").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    if content.trim().is_empty() && title.is_none() {
+        return api_error(StatusCode::BAD_REQUEST, "bad-request", "Specify title or content");
+    }
+    let filename = sanitize_knowledge_filename(title, explicit);
+    let source_raw = if !user.display_name.is_empty() { &user.display_name } else { &user.email };
+    let source: String = source_raw
+        .chars()
+        .map(|c| if c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | ' ') { c } else { '-' })
+        .take(64)
+        .collect();
+    let mut payload = json!({
+        "roomId": room.id,
+        "filename": filename,
+        "content": content,
+        "source": if source.trim().is_empty() { "member" } else { source.trim() },
+    });
+    if let Some(t) = title {
+        payload["title"] = Value::String(t.chars().take(256).collect());
+    }
+    match send_cmd(&state, &room.host_id, "rooms.knowledge.publish", payload).await {
+        Ok(res) => (StatusCode::CREATED, Json(res)).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+async fn room_knowledge_read(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((room_id, filename)): AxumPath<(String, String)>,
+) -> Response {
+    let (_, room) = match room_host_for_member(&state, &headers, &room_id).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    match send_cmd(&state, &room.host_id, "rooms.knowledge.read", json!({ "roomId": room.id, "filename": filename })).await {
+        Ok(doc) => Json(json!({ "document": doc })).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+async fn room_knowledge_delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath((room_id, filename)): AxumPath<(String, String)>,
+) -> Response {
+    let (user, room) = match room_host_for_member(&state, &headers, &room_id).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    if room.owner_id != user.id {
+        return api_error(StatusCode::FORBIDDEN, "forbidden", "Only room owner can delete knowledge files");
+    }
+    match send_cmd(&state, &room.host_id, "rooms.knowledge.delete", json!({ "roomId": room.id, "filename": filename })).await {
+        Ok(res) => Json(res).into_response(),
+        Err(resp) => resp,
+    }
+}
+
+async fn room_events_list(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(room_id): AxumPath<String>,
+    Query(query): Query<RoomListQuery>,
+) -> Response {
+    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    room_proxy_list(state, headers, room_id, "rooms.events.list", "events", json!({ "limit": limit })).await
 }
 
 async fn tunnel_ws(
@@ -1864,7 +2679,7 @@ async fn handle_tunnel(state: Arc<AppState>, host_id: String, socket: WebSocket)
             }
             outgoing = rx.recv() => {
                 let Some(text) = outgoing else { break; };
-                if write.send(Message::Text(text.into())).await.is_err() {
+                if text.is_empty() || write.send(Message::Text(text.into())).await.is_err() {
                     break;
                 }
             }
@@ -1912,7 +2727,9 @@ async fn handle_tunnel(state: Arc<AppState>, host_id: String, socket: WebSocket)
                             }
                             if !registered {
                                 registered = true;
-                                state.tunnels.lock_safe().insert(host_id.clone(), tx.clone());
+                                if let Some(prev_tx) = state.tunnels.lock_safe().insert(host_id.clone(), tx.clone()) {
+                                    let _ = prev_tx.send(String::new());
+                                }
                             }
                             let hello_ok = json!({
                                 "type": "hello-ok",
@@ -2089,7 +2906,9 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/v1/auth/refresh", post(refresh))
         .route("/v1/auth/logout", post(logout))
         .route("/v1/me", get(me))
-        .route("/v1/admin/users", get(admin_users))
+        .route("/v1/admin/users", get(admin_users).post(admin_create_user))
+        .route("/v1/admin/users/{user_id}", delete(admin_delete_user))
+        .route("/v1/admin/users/{user_id}/password", post(admin_reset_password))
         .route("/v1/pairing/codes", post(create_pairing_code))
         .route("/v1/pairing/claim", post(claim_pairing))
         .route("/v1/pairing/host-sessions", post(start_host_pairing_session))
@@ -2100,15 +2919,21 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/v1/host/access/members/{user_id}", delete(host_self_remove_member))
         .route("/v1/hosts", get(list_hosts))
         .route("/v1/hosts/connect", post(connect_host_by_code))
+        .route("/v1/hosts/{host_id}", get(host_detail_get).patch(host_detail_patch).delete(host_detail_delete))
         .route("/v1/hosts/{host_id}/access", get(host_access_get).patch(host_access_patch))
         .route("/v1/hosts/{host_id}/access/members", post(host_access_add_member))
         .route("/v1/hosts/{host_id}/access/members/{user_id}", delete(host_access_remove_member))
         .route("/v1/hosts/{host_id}/connect-code", post(host_user_connect_code))
         .route("/v1/hosts/{host_id}/rescan", post(host_rescan))
+        .route("/v1/hosts/{host_id}/agents", get(host_agents_list).post(host_agents_add))
         .route("/v1/hosts/{host_id}/agents/rescan", post(host_rescan))
+        .route("/v1/hosts/{host_id}/agents/{agent_id}", axum::routing::patch(host_agent_update).delete(host_agent_delete))
+        .route("/v1/hosts/{host_id}/agents/{agent_id}/start", post(host_agent_start))
+        .route("/v1/hosts/{host_id}/agents/{agent_id}/stop", post(host_agent_stop))
         .route("/v1/hosts/{host_id}/workspaces", get(host_workspaces).patch(host_workspaces_update))
         .route("/v1/hosts/{host_id}/workspaces/browse", post(host_workspaces_browse))
         .route("/v1/hosts/{host_id}/logs", get(host_logs))
+        .route("/v1/hosts/{host_id}/git", post(host_git_summary))
         .route("/v1/hosts/{host_id}/ports", get(host_ports_list))
         .route("/v1/hosts/{host_id}/ports/{port}/open", post(host_port_open))
         .route("/v1/hosts/{host_id}/ports/{port}", delete(host_port_close))
@@ -2127,11 +2952,16 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/v1/hosts/{host_id}/chats/handoff", post(host_chat_handoff))
         .route("/v1/rooms", get(list_rooms).post(create_room))
         .route("/v1/rooms/invitations", get(room_invitations))
+        .route("/v1/rooms/{room_id}", get(room_detail_get).patch(room_detail_patch).delete(room_detail_delete))
         .route("/v1/rooms/{room_id}/members", post(invite_room_member))
+        .route("/v1/rooms/{room_id}/members/{user_id}", delete(room_remove_member))
         .route("/v1/rooms/{room_id}/join", post(join_room))
-        .route("/v1/rooms/{room_id}/tasks", get(room_tasks_list))
-        .route("/v1/rooms/{room_id}/messages", get(room_messages_list))
-        .route("/v1/rooms/{room_id}/knowledge", get(room_knowledge_list))
+        .route("/v1/rooms/{room_id}/leave", post(room_leave))
+        .route("/v1/rooms/{room_id}/invitations/decline", post(room_decline_invitation))
+        .route("/v1/rooms/{room_id}/tasks", get(room_tasks_list).post(room_tasks_create))
+        .route("/v1/rooms/{room_id}/messages", get(room_messages_list).post(room_messages_post))
+        .route("/v1/rooms/{room_id}/knowledge", get(room_knowledge_list).post(room_knowledge_publish))
+        .route("/v1/rooms/{room_id}/knowledge/{filename}", get(room_knowledge_read).delete(room_knowledge_delete))
         .route("/v1/rooms/{room_id}/events", get(room_events_list))
         .route("/v1/guest-links", get(guest::list_guest_links).post(guest::create_guest_link))
         .route("/v1/guest-links/{link_id}", delete(guest::revoke_guest_link))
@@ -2151,7 +2981,9 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let public_url = cli
         .public_url
-        .unwrap_or_else(|| format!("http://{}:{}", cli.host, cli.port));
+        .unwrap_or_else(|| format!("http://{}:{}", cli.host, cli.port))
+        .trim_end_matches('/')
+        .to_string();
     let allow_registration = RegistrationMode::from_env(cli.allow_registration.as_deref());
     let store = Store::open(&cli.data_dir)?;
     let state = Arc::new(AppState {
@@ -3012,6 +3844,52 @@ mod tests {
         let me_after = app.clone().oneshot(Request::builder().uri("/v1/me")
             .header("authorization", format!("Bearer {collab_tok}")).body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(me_after.status(), StatusCode::UNAUTHORIZED);
+
+        // Admin user CRUD (POST /v1/admin/users, password reset, DELETE) and host/room CRUD parity
+        let new_user_res = app.clone().oneshot(Request::builder().method("POST").uri("/v1/admin/users")
+            .header("authorization", format!("Bearer {owner_tok}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"email":"managed@parity.local","displayName":"Managed"}"#)).unwrap()).await.unwrap();
+        assert_eq!(new_user_res.status(), StatusCode::CREATED);
+        let new_user_v: Value = serde_json::from_slice(&axum::body::to_bytes(new_user_res.into_body(), 65536).await.unwrap()).unwrap();
+        let managed_id = new_user_v["user"]["id"].as_str().unwrap().to_string();
+        assert!(new_user_v["password"].as_str().unwrap().len() >= 8);
+
+        let reset_res = app.clone().oneshot(Request::builder().method("POST").uri(format!("/v1/admin/users/{managed_id}/password"))
+            .header("authorization", format!("Bearer {owner_tok}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{}"#)).unwrap()).await.unwrap();
+        assert_eq!(reset_res.status(), StatusCode::OK);
+
+        // Host GET/PATCH and room create via hostIds array + bare-array unwrap on room lists
+        let host_get = app.clone().oneshot(Request::builder().uri(format!("/v1/hosts/{host_id}"))
+            .header("authorization", format!("Bearer {owner_tok}")).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(host_get.status(), StatusCode::OK);
+        let host_patch = app.clone().oneshot(Request::builder().method("PATCH").uri(format!("/v1/hosts/{host_id}"))
+            .header("authorization", format!("Bearer {owner_tok}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"name":"Renamed Box"}"#)).unwrap()).await.unwrap();
+        assert_eq!(host_patch.status(), StatusCode::OK);
+
+        let room_create = app.clone().oneshot(Request::builder().method("POST").uri("/v1/rooms")
+            .header("authorization", format!("Bearer {owner_tok}"))
+            .header("content-type", "application/json")
+            .body(Body::from(json!({"name":"ParityRoom","projectPath":"/work","hostIds":[host_id]}).to_string())).unwrap()).await.unwrap();
+        assert_eq!(room_create.status(), StatusCode::CREATED);
+        let room_v: Value = serde_json::from_slice(&axum::body::to_bytes(room_create.into_body(), 65536).await.unwrap()).unwrap();
+        let room_id = room_v["room"]["id"].as_str().unwrap().to_string();
+
+        let room_del = app.clone().oneshot(Request::builder().method("DELETE").uri(format!("/v1/rooms/{room_id}"))
+            .header("authorization", format!("Bearer {owner_tok}")).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(room_del.status(), StatusCode::NO_CONTENT);
+
+        let user_del = app.clone().oneshot(Request::builder().method("DELETE").uri(format!("/v1/admin/users/{managed_id}"))
+            .header("authorization", format!("Bearer {owner_tok}")).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(user_del.status(), StatusCode::NO_CONTENT);
+
+        let host_del = app.clone().oneshot(Request::builder().method("DELETE").uri(format!("/v1/hosts/{host_id}"))
+            .header("authorization", format!("Bearer {owner_tok}")).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(host_del.status(), StatusCode::NO_CONTENT);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

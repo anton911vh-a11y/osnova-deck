@@ -16,11 +16,7 @@ internal class DeckKeepAliveService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return START_NOT_STICKY
-        }
+        val stopping = !requestedRunning || intent?.action == ACTION_STOP
         val title = intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "Агент работает…"
         runCatching {
             val channelId = "agent_running"
@@ -45,6 +41,10 @@ internal class DeckKeepAliveService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            if (stopping) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
         }
         return START_NOT_STICKY
     }
@@ -53,15 +53,20 @@ internal class DeckKeepAliveService : Service() {
         private const val NOTIFICATION_ID = 1042
         private const val ACTION_STOP = "com.osnovadeck.app.STOP_KEEP_ALIVE"
         private const val EXTRA_TITLE = "title"
+        @Volatile
+        private var requestedRunning = false
 
         fun setRunning(context: Context, running: Boolean, title: String? = null) {
             runCatching {
                 if (running) {
+                    requestedRunning = true
                     val intent = Intent(context, DeckKeepAliveService::class.java).apply {
                         putExtra(EXTRA_TITLE, title ?: "Готовим ответ…")
                     }
                     ContextCompat.startForegroundService(context, intent)
                 } else {
+                    if (!requestedRunning) return@runCatching
+                    requestedRunning = false
                     context.stopService(Intent(context, DeckKeepAliveService::class.java))
                 }
             }

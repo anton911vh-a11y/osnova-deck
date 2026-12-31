@@ -32,6 +32,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.zxing.*
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
@@ -158,10 +161,11 @@ private fun configurePreviewTransform(
 }
 
 private class Camera2QrController(
-    private val context: Context,
+    context: Context,
     private val onCode: (String) -> Boolean,
     private val onError: (String) -> Unit,
 ) {
+    private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val delivered = AtomicBoolean(false)
     private val stopped = AtomicBoolean(false)
@@ -173,7 +177,13 @@ private class Camera2QrController(
     private var captureSession: CameraCaptureSession? = null
     private var imageReader: ImageReader? = null
     private var previewSurface: Surface? = null
+    private var boundTextureView: TextureView? = null
     private var lastAnalyzeMs = 0L
+
+    private fun failEarly(message: String) {
+        stop()
+        mainHandler.post { onError(message) }
+    }
 
     @SuppressLint("MissingPermission")
     fun start(textureView: TextureView) {
@@ -185,11 +195,12 @@ private class Camera2QrController(
         synchronized(lock) {
             thread = t
             handler = h
+            boundTextureView = textureView
         }
 
-        val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+        val manager = appContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
         if (manager == null) {
-            postError("Камера недоступна на этом устройстве")
+            failEarly("Камера недоступна на этом устройстве")
             return
         }
         val cameraId = runCatching {
@@ -199,7 +210,7 @@ private class Camera2QrController(
             } ?: manager.cameraIdList.firstOrNull()
         }.getOrNull()
         if (cameraId == null) {
-            postError("Камера не найдена")
+            failEarly("Камера не найдена")
             return
         }
 
@@ -367,6 +378,7 @@ private class Camera2QrController(
         val ir: ImageReader?
         val surf: Surface?
         val t: HandlerThread?
+        val tv: TextureView?
         synchronized(lock) {
             session = captureSession
             captureSession = null
@@ -379,7 +391,11 @@ private class Camera2QrController(
             t = thread
             thread = null
             handler = null
+            tv = boundTextureView
+            boundTextureView = null
         }
+        tv?.surfaceTextureListener = null
+        runCatching { ir?.setOnImageAvailableListener(null, null) }
         runCatching { session?.close() }
         runCatching { camera?.close() }
         runCatching { ir?.close() }
@@ -427,9 +443,11 @@ internal fun HostQrConnectDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (useCamera && hasCameraPermission && cameraError == null) {
+                    val lifecycleOwner = LocalLifecycleOwner.current
+                    var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
                     val controller = remember {
                         Camera2QrController(
-                            context = context,
+                            context = context.applicationContext,
                             onCode = { raw ->
                                 val parsed = parseHostQrPayload(raw)
                                 if (parsed != null) {
@@ -443,8 +461,28 @@ internal fun HostQrConnectDialog(
                             onError = { err -> cameraError = err },
                         )
                     }
-                    DisposableEffect(controller) {
-                        onDispose { controller.stop() }
+                    DisposableEffect(lifecycleOwner, controller) {
+                        var pausedByLifecycle = false
+                        val observer = LifecycleEventObserver { _, event ->
+                            when (event) {
+                                Lifecycle.Event.ON_PAUSE -> {
+                                    pausedByLifecycle = true
+                                    controller.stop()
+                                }
+                                Lifecycle.Event.ON_RESUME -> if (pausedByLifecycle) {
+                                    pausedByLifecycle = false
+                                    textureViewRef?.let { tv ->
+                                        if (cameraError == null) controller.start(tv)
+                                    }
+                                }
+                                else -> Unit
+                            }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(observer)
+                        onDispose {
+                            lifecycleOwner.lifecycle.removeObserver(observer)
+                            controller.stop()
+                        }
                     }
                     Box(
                         Modifier
@@ -456,7 +494,10 @@ internal fun HostQrConnectDialog(
                     ) {
                         AndroidView(
                             factory = { ctx ->
-                                TextureView(ctx).also { tv -> controller.start(tv) }
+                                TextureView(ctx).also { tv ->
+                                    textureViewRef = tv
+                                    controller.start(tv)
+                                }
                             },
                             modifier = Modifier.fillMaxSize(),
                         )

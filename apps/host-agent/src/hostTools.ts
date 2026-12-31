@@ -50,13 +50,30 @@ export async function validateWorkspaceRoots(paths: unknown): Promise<string[]> 
   return resolved;
 }
 
+async function firstExistingDirectory(candidates: string[]): Promise<string | undefined> {
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    try {
+      const canonical = await realpath(candidate);
+      if ((await stat(canonical)).isDirectory() && !isSensitivePath(canonical)) return canonical;
+    } catch {
+      // Skip non-existent default roots (for example ~/Projects on a fresh server).
+    }
+  }
+  return undefined;
+}
+
 export async function browseWorkspaces(
   allowedRoots: string[],
   requestedPath?: string,
   restrictToAllowed = false,
 ): Promise<WorkspaceBrowseResult> {
   const drives = restrictToAllowed ? [] : detectWindowsDrives();
-  const base = requestedPath?.trim() || allowedRoots[0] || homedir();
+  const explicit = requestedPath?.trim();
+  const fallback = explicit
+    ? undefined
+    : (await firstExistingDirectory(allowedRoots)) ?? (restrictToAllowed ? allowedRoots[0] : homedir());
+  const base = explicit || fallback || homedir();
   if (!isAbsolute(base)) throw new HostError("bad-request", "Path must be absolute");
   let canonical: string;
   if (restrictToAllowed) {

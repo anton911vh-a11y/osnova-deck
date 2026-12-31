@@ -212,6 +212,7 @@ export class ClaudeChats implements CustomChatBackend {
   private readonly freshSessions = new Set<string>();
   private readonly sessionPrefs = new Map<string, ClaudeSessionPref>();
   private readonly activeRuns = new Map<string, ActiveRun>();
+  private readonly startingSessions = new Set<string>();
   private readonly observedModels = new Set<string>();
   private readonly forkParents = new Map<string, string>();
 
@@ -354,7 +355,7 @@ export class ClaudeChats implements CustomChatBackend {
         if (!entry.isFile() || !entry.name.endsWith(".jsonl") || entry.name.startsWith("agent-")) continue;
         const filePath = join(dirPath, entry.name);
         const st = await stat(filePath).catch(() => undefined);
-        if (!st || st.size === 0) continue;
+        if (!st || st.size === 0 || st.size > 32 * 1024 * 1024) continue;
         files.push({ sessionId: entry.name.slice(0, -".jsonl".length), filePath, mtimeMs: st.mtimeMs });
       }
     }
@@ -364,9 +365,15 @@ export class ClaudeChats implements CustomChatBackend {
 
   private async readSessionMetadata(filePath: string, mtimeMs: number): Promise<ParsedClaudeSession> {
     const lines: string[] = [];
-    const rl = createInterface({ input: createReadStream(filePath, { encoding: "utf8" }), crlfDelay: Infinity });
-    for await (const line of rl) {
-      if (line.trim()) lines.push(line);
+    const stream = createReadStream(filePath, { encoding: "utf8" });
+    const rl = createInterface({ input: stream, crlfDelay: Infinity });
+    try {
+      for await (const line of rl) {
+        if (line.trim()) lines.push(line);
+      }
+    } finally {
+      rl.close();
+      stream.destroy();
     }
     const parsed = parseClaudeLines(lines);
     if (!parsed.updatedAt) parsed.updatedAt = isoDate(mtimeMs);
@@ -479,14 +486,23 @@ export class ClaudeChats implements CustomChatBackend {
   }
 
   async prompt(sessionId: string, promptInput: string | unknown[]): Promise<{ stopReason: "end_turn" | "cancelled" | "error" }> {
-    if (this.activeRuns.has(sessionId)) throw new Error("Claude is already responding in this chat");
+    if (this.activeRuns.has(sessionId) || this.startingSessions.has(sessionId)) {
+      throw new Error("Claude is already responding in this chat");
+    }
     const pref = this.ensurePref(sessionId);
     const cwd = pref.cwd ?? this.opts.cwd;
     if (!cwd) throw new Error("Open the Claude chat before sending a prompt");
-    await this.opts.validateCwd?.(cwd);
-
-    const rawBlocks = typeof promptInput === "string" ? [{ type: "text", text: promptInput }] : promptInput;
-    const { blocks, stagedPaths } = await stageAttachments(this.deckHome, rawBlocks, "claude");
+    this.startingSessions.add(sessionId);
+    let blocks: unknown[];
+    let stagedPaths: string[];
+    try {
+      await this.opts.validateCwd?.(cwd);
+      const rawBlocks = typeof promptInput === "string" ? [{ type: "text", text: promptInput }] : promptInput;
+      ({ blocks, stagedPaths } = await stageAttachments(this.deckHome, rawBlocks, "claude"));
+    } catch (error) {
+      this.startingSessions.delete(sessionId);
+      throw error;
+    }
     const hasImages = blocks.some(b => asRecord(b).type === "image");
 
     const forkParent = this.forkParents.get(sessionId);
@@ -522,20 +538,28 @@ export class ClaudeChats implements CustomChatBackend {
       args.push("--input-format", "stream-json");
     }
 
-    const prepared = prepareSpawn(this.opts.command, args);
-    const child = spawn(prepared.command, prepared.args, {
-      cwd,
-      env: { ...process.env, ...this.opts.env },
-      detached,
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-      windowsVerbatimArguments: prepared.windowsVerbatimArguments,
-    });
+    let prepared;
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      prepared = prepareSpawn(this.opts.command, args);
+      child = spawn(prepared.command, prepared.args, {
+        cwd,
+        env: { ...process.env, ...this.opts.env },
+        detached,
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+        windowsVerbatimArguments: prepared.windowsVerbatimArguments,
+      });
+    } catch (error) {
+      this.startingSessions.delete(sessionId);
+      throw error;
+    }
     this.freshSessions.delete(sessionId);
     this.forkParents.delete(sessionId);
 
     const active: ActiveRun = { child, cancelled: false };
     this.activeRuns.set(sessionId, active);
+    this.startingSessions.delete(sessionId);
 
     const streamedText = new Set<string>();
     const streamedThinking = new Set<string>();
@@ -663,13 +687,18 @@ export class ClaudeChats implements CustomChatBackend {
 
       const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
       rl.on("line", handleLine);
-      const rlClosed = once(rl, "close");
+      const rlClosed = once(rl, "close").catch(() => {});
 
-      const exitCode = await new Promise<number | null>((resolve, reject) => {
-        child.once("error", reject);
-        child.once("close", code => resolve(code));
-      });
-      await rlClosed;
+      let exitCode: number | null;
+      try {
+        exitCode = await new Promise<number | null>((resolve, reject) => {
+          child.once("error", reject);
+          child.once("close", code => resolve(code));
+        });
+        await rlClosed;
+      } finally {
+        rl.close();
+      }
 
       const stopReason: "end_turn" | "cancelled" | "error" = active.cancelled
         ? "cancelled"

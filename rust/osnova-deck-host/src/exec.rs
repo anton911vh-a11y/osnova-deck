@@ -11,6 +11,7 @@ use tokio::sync::oneshot;
 
 use crate::config::HostConfig;
 use crate::proxy::OutTx;
+use crate::registry::merge_agents;
 use crate::tools::validate_cwd;
 
 static TASK_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -64,7 +65,7 @@ fn send_event(out: &OutTx, topic: &str, payload: Value) {
     }
 }
 
-fn resolve_agent_spec(cfg: &HostConfig, agent_id: &str) -> Result<(String, Vec<String>), String> {
+async fn resolve_agent_spec(cfg: &HostConfig, agent_id: &str) -> Result<(String, Vec<String>), String> {
     for raw in &cfg.agents {
         if raw.get("id").and_then(Value::as_str) != Some(agent_id) {
             continue;
@@ -75,23 +76,31 @@ fn resolve_agent_spec(cfg: &HostConfig, agent_id: &str) -> Result<(String, Vec<S
         if raw.get("enabled").and_then(Value::as_bool) == Some(false) {
             return Err("Agent is disabled".to_string());
         }
-        let command = raw
-            .get("command")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "Agent has no command configured".to_string())?
-            .to_string();
-        let args = raw
-            .get("args")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        return Ok((command, args));
+        if let Some(command) = raw.get("command").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            let args = raw
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            return Ok((command.to_string(), args));
+        }
     }
-    Err(format!("Agent '{agent_id}' is not configured in config.json"))
+    let discovered = merge_agents(cfg).await;
+    if let Some(agent) = discovered.into_iter().find(|a| a.id == agent_id) {
+        if agent.capabilities.exec != Some(true) && agent.kind != "exec" {
+            return Err(format!("Agent '{agent_id}' does not support exec tasks"));
+        }
+        let command = agent
+            .command
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Agent has no command configured".to_string())?;
+        return Ok((command, agent.args.unwrap_or_default()));
+    }
+    Err(format!("Agent '{agent_id}' is not found on this host"))
 }
 
 pub struct ExecManager {
@@ -107,7 +116,7 @@ impl ExecManager {
         }
     }
 
-    pub fn create(&self, cfg: &HostConfig, payload: &Value) -> Result<Value, (&'static str, String)> {
+    pub async fn create(&self, cfg: &HostConfig, payload: &Value) -> Result<Value, (&'static str, String)> {
         let agent_id = payload
             .get("agentId")
             .and_then(Value::as_str)
@@ -131,6 +140,7 @@ impl ExecManager {
         let cwd = validate_cwd(cwd_raw, &cfg.allowed_workspaces)
             .map_err(|msg| ("forbidden", msg))?;
         let (command, raw_args) = resolve_agent_spec(cfg, agent_id)
+            .await
             .map_err(|msg| ("not-found", msg))?;
         let model = payload.get("model").and_then(Value::as_str);
         let with_model = apply_model_arg(agent_id, &raw_args, model);
@@ -299,6 +309,7 @@ mod tests {
         let exec = ExecManager::new(tx);
         let res = exec
             .create(&cfg, &json!({ "agentId": "echo-agent", "prompt": "rust", "cwd": root }))
+            .await
             .unwrap();
         let task_id = res["taskId"].as_str().unwrap().to_string();
 

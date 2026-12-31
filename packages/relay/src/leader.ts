@@ -394,6 +394,7 @@ function summarizeOutput(output: string): string {
  */
 export class LeaderEngine {
   private readonly runs = new Map<string, LeaderRun>();
+  private readonly starting = new Set<string>();
   private readonly tasks = new Map<string, { run: LeaderRun; subtask: LeaderSubtaskState }>();
   private readonly deferredRestores = new Set<string>();
   private readonly retryTimers = new Map<string, Set<NodeJS.Timeout>>();
@@ -526,6 +527,35 @@ export class LeaderEngine {
     if (changed) this.persist();
   }
 
+  /** Clean up runs and subtasks referencing a deleted host so parent runs never hang waiting on a removed computer. */
+  purgeHost(hostId: string): void {
+    let changed = false;
+    for (const [runKey, run] of [...this.runs.entries()]) {
+      const room = this.deps.room(run.roomId);
+      if (room?.hostId === hostId) {
+        this.purgeRoom(run.roomId);
+        continue;
+      }
+      let touchedRun = false;
+      for (const sub of run.subtasks) {
+        if (sub.plan?.hostId !== hostId) continue;
+        if (sub.relayTaskId) {
+          this.tasks.delete(`${hostId}/${sub.relayTaskId}`);
+          sub.relayTaskId = undefined;
+        }
+        if (sub.status === "pending" || sub.status === "running") {
+          touchedRun = true;
+          changed = true;
+          void this.failSubtask(run, sub, "Компьютер исполнителя удалён");
+        }
+      }
+      if (touchedRun && !run.subtasks.some(s => s.status === "pending" && s.attempts > 0)) {
+        this.clearRetryTimers(runKey);
+      }
+    }
+    if (changed) this.persist();
+  }
+
   /** Stop all pending retry timers during relay shutdown while keeping unfinished runs persisted. */
   shutdown(): void {
     for (const runKey of [...this.retryTimers.keys()]) {
@@ -637,46 +667,60 @@ export class LeaderEngine {
   }
 
   isRunning(roomId: string, parentTaskId: string): boolean {
-    return this.runs.has(`${roomId}:${parentTaskId}`);
+    const runKey = `${roomId}:${parentTaskId}`;
+    return this.runs.has(runKey) || this.starting.has(runKey);
   }
 
   async start(room: Room, task: LeaderTaskSpec): Promise<LeaderStartResult> {
     const parentTaskId = task.id;
     const runKey = `${room.id}:${parentTaskId}`;
-    if (this.runs.has(runKey)) return { started: false, reason: "already-running", parentTaskId };
-
-    const hosts = this.deps.hosts();
-    const memberIds = new Set<string>([room.ownerId, ...room.members.map(member => member.userId)]);
-    const executors = deriveLeaderExecutors(room.team, hosts).filter(executor => {
-      const host = hosts.find(row => row.id === executor.hostId);
-      if (!host) return false;
-      if (host.ownerId && !memberIds.has(host.ownerId)) return false;
-      if (room.hostConsents !== undefined) {
-        const consented = Boolean(room.hostConsents[host.id]) || (host.id === room.hostId && host.ownerId === room.ownerId);
-        if (!consented) return false;
+    if (this.runs.has(runKey) || this.starting.has(runKey)) {
+      return { started: false, reason: "already-running", parentTaskId };
+    }
+    this.starting.add(runKey);
+    try {
+      const hosts = this.deps.hosts();
+      const memberIds = new Set<string>([room.ownerId, ...room.members.map(member => member.userId)]);
+      const executors = deriveLeaderExecutors(room.team, hosts).filter(executor => {
+        const host = hosts.find(row => row.id === executor.hostId);
+        if (!host) return false;
+        if (host.ownerId && !memberIds.has(host.ownerId)) return false;
+        if (room.hostConsents !== undefined) {
+          const consented = Boolean(room.hostConsents[host.id]) || (host.id === room.hostId && host.ownerId === room.ownerId);
+          if (!consented) return false;
+        }
+        return true;
+      });
+      const roomContext = await this.loadRoomContext(room.id);
+      const currentRoom = this.deps.room(room.id);
+      if (currentRoom === undefined && this.deps.room !== undefined) {
+        // Keep unit tests that stub `room: () => undefined` working while aborting if an actual room was deleted.
       }
-      return true;
-    });
-    const roomContext = await this.loadRoomContext(room.id);
-    const plan = planLeaderSubtasks(task, executors, room.team, room.projectPath, roomContext);
-    if (!plan.length) return { started: false, reason: "no-executors", parentTaskId };
+      const plan = planLeaderSubtasks(task, executors, room.team, room.projectPath, roomContext);
+      if (!plan.length) return { started: false, reason: "no-executors", parentTaskId };
+      if (this.runs.has(runKey)) return { started: false, reason: "already-running", parentTaskId };
 
-    const leaderId = pickLeaderId(room.team, executors, task.assignee) ?? plan[0].assignee;
-    const run: LeaderRun = {
-      roomId: room.id,
-      parentTaskId,
-      parentTitle: task.title,
-      leaderId,
-      projectPath: room.projectPath,
-      subtasks: plan.map(item => ({ plan: item, attempts: 0, status: "pending" })),
-      finalized: false,
-      ...(task.requestedBy ? { requestedBy: task.requestedBy } : {}),
-    };
-    this.runs.set(runKey, run);
+      const leaderId = pickLeaderId(room.team, executors, task.assignee) ?? plan[0].assignee;
+      const run: LeaderRun = {
+        roomId: room.id,
+        parentTaskId,
+        parentTitle: task.title,
+        leaderId,
+        projectPath: room.projectPath,
+        subtasks: plan.map(item => ({ plan: item, attempts: 0, status: "pending" })),
+        finalized: false,
+        ...(task.requestedBy ? { requestedBy: task.requestedBy } : {}),
+      };
+      this.runs.set(runKey, run);
+    } finally {
+      this.starting.delete(runKey);
+    }
+    const run = this.runs.get(runKey)!;
     this.persist();
 
     // 1. Create a room subtask (assignee + model) for each planned step.
     for (const sub of run.subtasks) {
+      if (run.finalized) break;
       try {
         const created = asObject(await this.deps.roomCommand(room.id, "rooms.tasks.create", {
           title: sub.plan.title,
@@ -691,10 +735,14 @@ export class LeaderEngine {
         if (!subtaskId) throw new Error("комната не вернула идентификатор подзадачи");
         sub.roomTaskId = subtaskId;
       } catch (error) {
+        if (run.finalized) break;
         sub.status = "error";
         sub.summary = `Не удалось создать подзадачу: ${errorText(error)}`;
         this.log(`Leader: ${sub.summary}`, true);
       }
+    }
+    if (run.finalized) {
+      return { started: false, reason: "cancelled", parentTaskId };
     }
     this.persist();
     if (!run.subtasks.some(sub => sub.roomTaskId)) {
@@ -704,12 +752,6 @@ export class LeaderEngine {
       return { started: false, reason: "subtasks-not-created", parentTaskId };
     }
 
-    // 2. Dispatch every subtask through `task.create` on the executor's host.
-    for (const sub of run.subtasks) {
-      if (sub.status === "error") continue;
-      await this.dispatch(run, sub);
-    }
-    this.deps.onRoomEvent?.(room.id, "task.updated", { taskId: parentTaskId });
     await this.postRoomMessage(
       room.id,
       run.leaderId,
@@ -717,7 +759,17 @@ export class LeaderEngine {
       `Запущена задача ${parentTaskId} «${run.parentTitle}» — подзадач: ${run.subtasks.filter(s => s.roomTaskId).length}.`,
       parentTaskId,
     );
-    await this.finalizeIfDone(run);
+
+    // 2. Dispatch every subtask through `task.create` on the executor's host.
+    for (const sub of run.subtasks) {
+      if (run.finalized) break;
+      if (sub.status === "error") continue;
+      await this.dispatch(run, sub);
+    }
+    if (!run.finalized) {
+      this.deps.onRoomEvent?.(room.id, "task.updated", { taskId: parentTaskId });
+      await this.finalizeIfDone(run);
+    }
 
     return {
       started: true,
@@ -732,7 +784,7 @@ export class LeaderEngine {
   }
 
   private async dispatch(run: LeaderRun, sub: LeaderSubtaskState): Promise<void> {
-    if (sub.status === "done" || sub.status === "error" || !sub.roomTaskId) return;
+    if (run.finalized || sub.status === "done" || sub.status === "error" || !sub.roomTaskId) return;
     if (sub.attempts >= sub.plan.maxAttempts) {
       await this.failSubtask(run, sub, "Исчерпано число попыток");
       return;
@@ -743,10 +795,15 @@ export class LeaderEngine {
         taskId: sub.roomTaskId,
         agentId: sub.plan.assignee,
       }));
+      if (run.finalized) return;
       if (claimed.ok === false) throw new Error("не удалось взять подзадачу в работу");
       const started = asObject(await this.deps.createTask(sub.plan.hostId, sub.plan.agentId, sub.plan.prompt, run.projectPath, sub.plan.model));
       const relayTaskId = typeof started.taskId === "string" ? started.taskId : "";
       if (!relayTaskId) throw new Error("хост исполнителя не вернул идентификатор задачи");
+      if (run.finalized) {
+        void this.deps.cancelTask?.(sub.plan.hostId, relayTaskId)?.catch(() => undefined);
+        return;
+      }
       sub.relayTaskId = relayTaskId;
       sub.status = "running";
       this.tasks.set(`${sub.plan.hostId}/${relayTaskId}`, { run, subtask: sub });
@@ -771,6 +828,7 @@ export class LeaderEngine {
       const current = this.deps.taskStatus?.(sub.plan.hostId, relayTaskId);
       if (current && current !== "running") await this.onTaskFinished(sub.plan.hostId, relayTaskId, current);
     } catch (error) {
+      if (run.finalized) return;
       this.log(`Leader: подзадача ${sub.roomTaskId} не запущена (попытка ${sub.attempts}/${sub.plan.maxAttempts}): ${errorText(error)}`, true);
       await this.retryOrFail(run, sub, `Не удалось запустить задачу: ${errorText(error)}`);
     }

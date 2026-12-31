@@ -41,7 +41,7 @@ use crate::protocol::{
     VERSION_HEADER,
 };
 use crate::proxy::LocalProxy;
-use crate::registry::{add_agent, merge_agents, remove_agent};
+use crate::registry::{add_agent, merge_agents, remove_agent, update_agent};
 use crate::room_space::RoomSpace;
 use crate::tools::{browse_workspaces, git_summary, read_host_logs, validate_workspace_roots};
 
@@ -245,6 +245,7 @@ async fn handle_command(
     cfg: &mut HostConfig,
     proxy: &LocalProxy,
     exec: &Arc<ExecManager>,
+    acp: &AcpManager,
     pr_watch: &PrWatchManager,
     id: String,
     cmd: &str,
@@ -275,11 +276,38 @@ async fn handle_command(
             Ok(res) => CmdResultFrame::ok(id, res),
             Err((code, msg)) => CmdResultFrame::err(id, code, msg),
         },
+        "agents.update" => {
+            let agent_id = payload.get("agentId").and_then(Value::as_str).unwrap_or("");
+            let patch = payload.get("patch").unwrap_or(&Value::Null);
+            acp.stop_agent(agent_id);
+            match update_agent(home, cfg, agent_id, patch).await {
+                Ok(res) => CmdResultFrame::ok(id, res),
+                Err((code, msg)) => CmdResultFrame::err(id, code, msg),
+            }
+        }
         "agents.remove" => {
             let agent_id = payload.get("agentId").and_then(Value::as_str).unwrap_or("");
+            acp.stop_agent(agent_id);
             match remove_agent(home, cfg, agent_id) {
                 Ok(res) => CmdResultFrame::ok(id, res),
                 Err((code, msg)) => CmdResultFrame::err(id, code, msg),
+            }
+        }
+        "agent.start" => {
+            let agent_id = payload.get("agentId").and_then(Value::as_str).unwrap_or("");
+            let agents = merge_agents(cfg).await;
+            match agents.into_iter().find(|a| a.id == agent_id) {
+                Some(agent) => CmdResultFrame::ok(id, json!({ "agent": agent })),
+                None => CmdResultFrame::err(id, "not-found", format!("Agent '{agent_id}' not found")),
+            }
+        }
+        "agent.stop" => {
+            let agent_id = payload.get("agentId").and_then(Value::as_str).unwrap_or("");
+            acp.stop_agent(agent_id);
+            let agents = merge_agents(cfg).await;
+            match agents.into_iter().find(|a| a.id == agent_id) {
+                Some(agent) => CmdResultFrame::ok(id, json!({ "agent": agent })),
+                None => CmdResultFrame::err(id, "not-found", format!("Agent '{agent_id}' not found")),
             }
         }
         "workspaces.list" => {
@@ -471,7 +499,7 @@ async fn handle_command(
                     if let Some(model) = payload.get("model").and_then(Value::as_str) {
                         req["model"] = Value::String(model.to_string());
                     }
-                    match exec.create(cfg, &req) {
+                    match exec.create(cfg, &req).await {
                         Ok(task) => CmdResultFrame::ok(id, json!({ "handoff": pkt, "task": task })),
                         Err((code, msg)) => CmdResultFrame::err(id, code, msg),
                     }
@@ -484,7 +512,7 @@ async fn handle_command(
             }
             Err(msg) => CmdResultFrame::err(id, "bad-request", msg),
         },
-        "task.create" => match exec.create(cfg, payload) {
+        "task.create" => match exec.create(cfg, payload).await {
             Ok(res) => CmdResultFrame::ok(id, res),
             Err((code, msg)) => CmdResultFrame::err(id, code, msg),
         },
@@ -586,7 +614,7 @@ async fn run_once(home: &Path, cfg: &mut HostConfig) -> Result<()> {
                                 let id = frame.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                                 let cmd = frame.get("cmd").and_then(Value::as_str).unwrap_or("");
                                 let payload = frame.get("payload").unwrap_or(&Value::Null);
-                                let result = handle_command(home, cfg, &proxy, &exec, &pr_watch, id, cmd, payload).await;
+                                let result = handle_command(home, cfg, &proxy, &exec, &acp, &pr_watch, id, cmd, payload).await;
                                 if let Ok(line) = serde_json::to_string(&result) {
                                     let _ = out_tx.send(line);
                                 }

@@ -38,8 +38,7 @@ impl AgentHub {
     fn detach(&self, channel_id: &str) {
         self.channels.lock_safe().remove(channel_id);
         self.routes
-            .lock()
-            .unwrap()
+            .lock_safe()
             .retain(|_, route| route.channel_id != channel_id);
     }
 
@@ -136,8 +135,7 @@ impl AcpManager {
             hub.channels.lock_safe().insert(channel_id.to_string());
         }
         self.channel_agent
-            .lock()
-            .unwrap()
+            .lock_safe()
             .insert(channel_id.to_string(), agent_id.to_string());
         send_json(&self.out, json!({ "type": "acp.ready", "channelId": channel_id }));
     }
@@ -361,6 +359,27 @@ impl AcpManager {
             if let Some(hub) = self.hubs.lock_safe().get(&agent_id) {
                 hub.detach(channel_id);
             }
+        }
+    }
+
+    pub fn stop_agent(&self, agent_id: &str) {
+        let removed_channels: Vec<String> = {
+            let mut map = self.channel_agent.lock_safe();
+            let matching: Vec<String> = map
+                .iter()
+                .filter(|(_, aid)| aid.as_str() == agent_id)
+                .map(|(cid, _)| cid.clone())
+                .collect();
+            for cid in &matching {
+                map.remove(cid);
+            }
+            matching
+        };
+        if let Some(mut hub) = self.hubs.lock_safe().remove(agent_id) {
+            hub.stop();
+        }
+        for cid in removed_channels {
+            send_json(&self.out, json!({ "type": "acp.close", "channelId": cid }));
         }
     }
 

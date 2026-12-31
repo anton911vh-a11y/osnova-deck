@@ -104,11 +104,22 @@ export class AcpManager {
     return agentId + ":" + sessionId;
   }
 
+  private rememberSessionCwd(sessionId: string, cwd: string): void {
+    if (this.sessionCwds.has(sessionId)) this.sessionCwds.delete(sessionId);
+    else if (this.sessionCwds.size >= 1024) {
+      const oldest = this.sessionCwds.keys().next().value;
+      if (oldest) this.sessionCwds.delete(oldest);
+    }
+    this.sessionCwds.set(sessionId, cwd);
+  }
+
   private recordStream(agentId: string, sessionId: string, update: Record<string, unknown>): void {
     if (update.sessionUpdate !== "agent_message_chunk") return;
     const text = asText(asRecord(update.content).text) ?? "";
     if (!text) return;
-    this.streamedText.set(this.sessionKey(agentId, sessionId), (this.streamedText.get(this.sessionKey(agentId, sessionId)) ?? "") + text);
+    const key = this.sessionKey(agentId, sessionId);
+    const combined = (this.streamedText.get(key) ?? "") + text;
+    this.streamedText.set(key, combined.length > 32_768 ? combined.slice(0, 1024) + "\n" + combined.slice(-31_743) : combined);
     for (const run of this.activeTasks.values()) {
       if (run.agentId === agentId && run.sessionId === sessionId) run.onChunk(text);
     }
@@ -230,7 +241,7 @@ export class AcpManager {
     try {
       const list = await this.providers.get(agent.info.id)?.list?.();
       const found = list?.find(chat => chat.id === sessionId)?.cwd;
-      if (found) { this.sessionCwds.set(sessionId, found); return found; }
+      if (found) { this.rememberSessionCwd(sessionId, found); return found; }
     } catch { /* fall through */ }
     return agent.info.cwd ?? this.workspaces[0];
   }
@@ -245,7 +256,7 @@ export class AcpManager {
     let quota: AgentQuotaInfo | undefined;
     try { quota = await this.quota(agent, true); } catch { /* quota is optional */ }
     const cwd = await this.sessionCwd(agent, sessionId);
-    if (cwd) this.sessionCwds.set(sessionId, cwd);
+    if (cwd) this.rememberSessionCwd(sessionId, cwd);
     try {
       await this.autoContinue?.onTurnFinished({ agentId: id, sessionId, cwd, stopReason, errorText, streamedText, quota });
     } catch (error) {
@@ -272,17 +283,23 @@ export class AcpManager {
     this.busySessions.add(key);
     this.busyAt.set(key, Date.now());
     this.streamedText.delete(key);
-    if (cwd) this.sessionCwds.set(sessionId, cwd);
-    if (id === "codex" || id === "claude" || id === "multitool" || id === "zcode") {
-      await this.customBackend(agent).prompt(sessionId, [{ type: "text", text: promptText }]);
-      return;
+    if (cwd) this.rememberSessionCwd(sessionId, cwd);
+    try {
+      if (id === "codex" || id === "claude" || id === "multitool" || id === "zcode") {
+        await this.customBackend(agent).prompt(sessionId, [{ type: "text", text: promptText }]);
+        return;
+      }
+      const hub = await this.hub(agent);
+      const targetCwd = cwd ?? agent.info.cwd ?? this.workspaces[0];
+      if (!hub.isSessionActive(sessionId) && targetCwd) {
+        try { await hub.loadSession(sessionId, targetCwd); } catch (error) { this.logger?.warn("Could not load session before auto-continue", error instanceof Error ? error.message : String(error)); }
+      }
+      await hub.request("session/prompt", { sessionId, prompt: [{ type: "text", text: promptText }] });
+    } catch (error) {
+      this.busySessions.delete(key);
+      this.busyAt.delete(key);
+      throw error;
     }
-    const hub = await this.hub(agent);
-    const targetCwd = cwd ?? agent.info.cwd ?? this.workspaces[0];
-    if (!hub.isSessionActive(sessionId) && targetCwd) {
-      try { await hub.loadSession(sessionId, targetCwd); } catch (error) { this.logger?.warn("Could not load session before auto-continue", error instanceof Error ? error.message : String(error)); }
-    }
-    await hub.request("session/prompt", { sessionId, prompt: [{ type: "text", text: promptText }] });
   }
 
   publishQuota(agentId: string, sessionId: string | undefined, quota: AgentQuotaInfo): void {

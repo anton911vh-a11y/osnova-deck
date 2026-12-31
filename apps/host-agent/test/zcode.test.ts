@@ -80,3 +80,34 @@ console.log(JSON.stringify({ type: "assistant", sessionId: "zc-native-1", text: 
   expect(promptArg).toContain("Первая строка\nВторая строка");
   expect(updates.some(u => u.sessionUpdate === "agent_message_chunk")).toBe(true);
 });
+
+it("closes child stdin, blocks concurrent prompts on one session, and re-validates workspace cwd on open/prompt", async () => {
+  const fakeCli = join(home, "stdin-zcode.mjs");
+  await writeFile(
+    fakeCli,
+    `let stdinData = "";
+process.stdin.setEncoding("utf8");
+for await (const chunk of process.stdin) stdinData += chunk;
+await new Promise(resolve => setTimeout(resolve, 40));
+console.log(JSON.stringify({ type: "assistant", sessionId: "zc-stdin-1", text: "EOF ok:" + stdinData.length }));
+`,
+  );
+  let allowWorkspace = true;
+  const chats = new ZCodeChats({
+    command: process.execPath,
+    args: [fakeCli],
+    deckHome: home,
+    validateCwd: async () => {
+      if (!allowWorkspace) throw new Error("Workspace is outside the allowed directories");
+    },
+  }, () => {});
+
+  const created = await chats.new({ cwd: home });
+  const firstTurn = chats.prompt(created.sessionId, [{ type: "text", text: "check stdin eof" }]);
+  await expect(chats.prompt(created.sessionId, [{ type: "text", text: "overlap" }])).rejects.toThrow(/уже отвечает/);
+  expect((await firstTurn).stopReason).toBe("end_turn");
+
+  allowWorkspace = false;
+  await expect(chats.open(created.sessionId)).rejects.toThrow(/outside the allowed/);
+  await expect(chats.prompt(created.sessionId, [{ type: "text", text: "after revoke" }])).rejects.toThrow(/outside the allowed/);
+});

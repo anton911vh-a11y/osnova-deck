@@ -158,9 +158,16 @@ export class Tasks {
   }
 
   attach(task: TaskInfo, ws: WebSocket) {
-    const live = this.state(task);
+    const current = this.get(task.id) ?? task;
+    if (current.status !== "running") {
+      const existing = this.live.get(key(current.hostId, current.id));
+      if (existing) {
+        for (const frame of existing.output) ws.send(JSON.stringify(frame));
+      }
+      return this.status(ws, current);
+    }
+    const live = this.state(current);
     for (const frame of live.output) ws.send(JSON.stringify(frame));
-    if (task.status !== "running") return this.status(ws, task);
     live.clients.add(ws);
     ws.once("close", () => live.clients.delete(ws));
   }

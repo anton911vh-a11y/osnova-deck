@@ -347,6 +347,66 @@ pub async fn add_agent(home: &Path, cfg: &mut HostConfig, payload: &Value) -> Re
     Ok(json!({ "agent": agent }))
 }
 
+pub async fn update_agent(
+    home: &Path,
+    cfg: &mut HostConfig,
+    agent_id: &str,
+    patch: &Value,
+) -> Result<Value, (&'static str, String)> {
+    let current_list = merge_agents(cfg).await;
+    let Some(prev) = current_list.into_iter().find(|a| a.id == agent_id) else {
+        return Err(("not-found", format!("Agent '{agent_id}' not found")));
+    };
+    let name = patch
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&prev.name)
+        .to_string();
+    let command_raw = patch
+        .get("command")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or(prev.command)
+        .ok_or(("bad-request", "Missing command".to_string()))?;
+    let resolved_cmd = find_executable(&command_raw)
+        .ok_or(("bad-request", "Agent executable was not found".to_string()))?;
+    let args = patch
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<_>>())
+        .or(prev.args)
+        .unwrap_or_default();
+    let cwd = if patch.get("cwd").is_some_and(Value::is_null) {
+        None
+    } else if let Some(c) = patch.get("cwd").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+        Some(validate_cwd(c, &cfg.allowed_workspaces).map_err(|m| ("bad-request", m))?.to_string_lossy().to_string())
+    } else {
+        prev.cwd
+    };
+    let enabled = patch.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+    let mut stored = json!({
+        "id": agent_id,
+        "name": name,
+        "kind": prev.kind,
+        "builtin": prev.builtin,
+        "command": resolved_cmd.to_string_lossy().to_string(),
+        "args": args,
+        "enabled": enabled,
+    });
+    if let Some(c) = cwd {
+        stored["cwd"] = Value::String(c);
+    }
+    cfg.agents.retain(|a| a.get("id").and_then(Value::as_str) != Some(agent_id));
+    cfg.agents.push(stored);
+    save_config(home, cfg).map_err(|e| ("internal", e.to_string()))?;
+    let updated = merge_agents(cfg).await.into_iter().find(|a| a.id == agent_id);
+    Ok(json!({ "agent": updated }))
+}
+
 pub fn remove_agent(home: &Path, cfg: &mut HostConfig, agent_id: &str) -> Result<Value, (&'static str, String)> {
     if let Some(existing) = cfg.agents.iter_mut().find(|a| a.get("id").and_then(Value::as_str) == Some(agent_id)) {
         existing["removed"] = Value::Bool(true);

@@ -8,9 +8,19 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
 
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::State;
+
+trait LockExt<T> {
+    fn lock_safe(&self) -> MutexGuard<'_, T>;
+}
+
+impl<T> LockExt<T> for Mutex<T> {
+    fn lock_safe(&self) -> MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -121,12 +131,13 @@ impl ClientState {
             refresh: tokio::sync::Mutex::new(()),
             path, http, data: Mutex::new(data),
         };
-        if migrate { state.save(&state.data.lock().unwrap())?; }
+        if migrate { state.save(&state.data.lock_safe())?; }
         Ok(state)
     }
 
     fn save(&self, data: &StoredState) -> Result<(), String> {
-        let mut tmp = tempfile::NamedTempFile::new_in(self.path.parent().unwrap()).map_err(|e| e.to_string())?;
+        let dir = self.path.parent().ok_or_else(|| "Invalid profile store path".to_string())?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
         serde_json::to_writer_pretty(tmp.as_file_mut(), data).map_err(|e| e.to_string())?;
         tmp.persist(&self.path).map_err(|e| e.to_string())?;
         Ok(())
@@ -158,7 +169,7 @@ impl ClientState {
     }
 
     fn active_auth(&self) -> Result<ProfileRecord, String> {
-        let data = self.data.lock().unwrap();
+        let data = self.data.lock_safe();
         let profile = data
             .profiles
             .iter()
@@ -190,7 +201,7 @@ impl ClientState {
                     .json(&json!({"refreshToken": current.refresh_token})).send().await
                     .and_then(|r| r.error_for_status()).map_err(|e| e.to_string())?
                     .json::<Tokens>().await.map_err(|e| e.to_string())?;
-                let mut data = self.data.lock().unwrap();
+                let mut data = self.data.lock_safe();
                 let p = data.profiles.iter_mut().find(|p| p.id() == profile.id() && p.refresh_token == current.refresh_token)
                     .ok_or("Сессия изменилась")?;
                 p.access_token = fresh.access_token;
@@ -257,7 +268,7 @@ fn app_info() -> Value {
 
 #[tauri::command]
 fn app_bootstrap(state: State<'_, ClientState>) -> Value {
-    let data = state.data.lock().unwrap();
+    let data = state.data.lock_safe();
     json!({
         "appVersion": env!("CARGO_PKG_VERSION"),
         "platform": format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
@@ -308,7 +319,7 @@ async fn auth_login(state: State<'_, ClientState>, input: Value) -> Result<Value
     let email = user.get("email").and_then(Value::as_str).unwrap_or("").to_string();
     let display_name = user.get("displayName").and_then(Value::as_str).unwrap_or(&email).to_string();
 
-    let mut data = state.data.lock().unwrap();
+    let mut data = state.data.lock_safe();
     if token.is_empty() || email.is_empty() { return Err("Неполный ответ сервера".into()); }
     let profile = ProfileRecord {
         origin: origin.clone(), email, display_name, access_token: token, user,
@@ -326,7 +337,7 @@ async fn auth_login(state: State<'_, ClientState>, input: Value) -> Result<Value
 #[tauri::command]
 async fn auth_logout(state: State<'_, ClientState>) -> Result<Value, String> {
     let prev = {
-        let data = state.data.lock().unwrap();
+        let data = state.data.lock_safe();
         let id = data.active_id.clone();
         data.profiles
             .iter()
@@ -341,7 +352,7 @@ async fn auth_logout(state: State<'_, ClientState>) -> Result<Value, String> {
             .send()
             .await;
     }
-    let mut data = state.data.lock().unwrap();
+    let mut data = state.data.lock_safe();
     let id = data.active_id.clone();
     if let Some(p) = data.profiles.iter_mut().find(|p| p.id() == id) {
         p.forget_tokens()?;
@@ -354,7 +365,7 @@ async fn auth_logout(state: State<'_, ClientState>) -> Result<Value, String> {
 
 #[tauri::command]
 fn profiles_switch(state: State<'_, ClientState>, origin: String) -> Result<Value, String> {
-    let mut data = state.data.lock().unwrap();
+    let mut data = state.data.lock_safe();
     let i = data.profile_index(&origin)?;
     data.active_origin = data.profiles[i].origin.clone();
     data.active_id = data.profiles[i].id();
@@ -364,7 +375,7 @@ fn profiles_switch(state: State<'_, ClientState>, origin: String) -> Result<Valu
 
 #[tauri::command]
 fn profiles_remove(state: State<'_, ClientState>, origin: String) -> Result<Value, String> {
-    let mut data = state.data.lock().unwrap();
+    let mut data = state.data.lock_safe();
     let i = data.profile_index(&origin)?;
     data.profiles[i].forget_tokens()?;
     let removed = data.profiles.remove(i);

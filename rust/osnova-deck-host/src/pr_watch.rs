@@ -321,7 +321,7 @@ impl PrWatchManager {
                                         if let Some(ref m) = model {
                                             task_req["model"] = Value::String(m.clone());
                                         }
-                                        let task_res = exec.create(&cfg_clone, &task_req).ok();
+                                        let task_res = exec.create(&cfg_clone, &task_req).await.ok();
                                         let _ = out.send(serde_json::to_string(&json!({
                                             "type": "event",
                                             "topic": "pr.wake",
@@ -362,8 +362,7 @@ impl PrWatchManager {
     pub fn list(&self) -> Value {
         let items: Vec<WatchInfo> = self
             .entries
-            .lock()
-            .unwrap()
+            .lock_safe()
             .values()
             .map(|e| e.info.clone())
             .collect();

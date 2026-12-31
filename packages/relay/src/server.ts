@@ -104,8 +104,29 @@ function newCode() {
   return value.slice(0, 4) + "-" + value.slice(4);
 }
 
+const MAX_AGENTS_PER_HOST = 128;
+const MAX_KNOWLEDGE_CONTENT_CHARS = 512_000;
+
+function clampQueryLimit(search: string, fallback = 100, max = 500): number {
+  const raw = new URLSearchParams(search).get("limit");
+  if (raw === null || raw.trim() === "") return fallback;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(1, Math.min(max, Math.trunc(parsed)));
+}
+
+async function sha256File(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash("sha256");
+    const stream = createReadStream(filePath);
+    stream.on("data", chunk => hash.update(chunk));
+    stream.once("error", reject);
+    stream.once("end", () => resolve(hash.digest("hex")));
+  });
+}
+
 function agents(value: unknown): AgentInfo[] {
-  if (!Array.isArray(value)) throw badRequest("Invalid agents");
+  if (!Array.isArray(value) || value.length > MAX_AGENTS_PER_HOST) throw badRequest("Invalid agents");
   return value.map(entry => {
     const item = asObject(entry);
     const kind = item.kind;
@@ -216,6 +237,7 @@ export async function createRelayServer(options: RelayOptions) {
   const hostPairingSessions = new Map<string, HostPairingSession>();
   const roomSockets = new Map<string, Map<WebSocket, string>>();
   const connections = new Set<import("node:net").Socket>();
+  let apkHashCache: { path: string; mtimeMs: number; size: number; sha256: string } | undefined;
   const broadcastRoom = (roomId: string, type: string, detail?: Record<string, unknown>) => {
     const clients = roomSockets.get(roomId);
     if (!clients?.size) return;
@@ -722,6 +744,7 @@ export async function createRelayServer(options: RelayOptions) {
       }
       if (method === "DELETE") {
         requireOwner();
+        leader.purgeHost(host.id);
         store.update(data => {
           data.hosts = data.hosts.filter(row => row.id !== host.id);
           data.hostConnectCodes = data.hostConnectCodes.filter(row => row.hostId !== host.id);
@@ -957,6 +980,7 @@ export async function createRelayServer(options: RelayOptions) {
       }
       const stream = createReadStream(filePath);
       stream.on("error", () => res.destroy());
+      res.once("close", () => stream.destroy());
       stream.pipe(res);
     };
     if (pathname === "/download/osnova-deck.apk" && (method === "GET" || method === "HEAD")) {
@@ -981,9 +1005,18 @@ export async function createRelayServer(options: RelayOptions) {
         payloadText = await readFile(manifestPath, "utf8");
       } else {
         const apkStat = options.apkPath && existsSync(options.apkPath) ? await stat(options.apkPath).catch(() => undefined) : undefined;
-        const apkSha256 = apkStat && options.apkPath
-          ? createHash("sha256").update(await readFile(options.apkPath)).digest("hex")
-          : null;
+        let apkSha256: string | null = null;
+        if (apkStat && options.apkPath) {
+          if (apkHashCache && apkHashCache.path === options.apkPath &&
+              apkHashCache.mtimeMs === apkStat.mtimeMs && apkHashCache.size === apkStat.size) {
+            apkSha256 = apkHashCache.sha256;
+          } else {
+            apkSha256 = await sha256File(options.apkPath).catch(() => null);
+            if (apkSha256) {
+              apkHashCache = { path: options.apkPath, mtimeMs: apkStat.mtimeMs, size: apkStat.size, sha256: apkSha256 };
+            }
+          }
+        }
         payloadText = JSON.stringify({
           appVersion: APP_VERSION,
           versionCode: APP_VERSION_CODE,
@@ -1094,6 +1127,7 @@ export async function createRelayServer(options: RelayOptions) {
             if (ticket.userId === targetId) tickets.delete(key);
           }
           for (const hostId of removedHostIds) {
+            leader.purgeHost(hostId);
             revokeHostSessions(hostId, () => true);
             tunnels.get(hostId)?.ws.terminate();
           }
@@ -1302,13 +1336,17 @@ export async function createRelayServer(options: RelayOptions) {
       if (suffix === "messages") {
         const { room, roomCommand } = roomService(roomId);
         if (method === "GET") {
-          const limit = Number(new URLSearchParams(search).get("limit") || 100);
+          const limit = clampQueryLimit(search, 100, 500);
           return json(res, 200, { messages: unwrapList(await roomCommand("rooms.messages.list", { limit }), "messages") });
         }
         if (method === "POST") {
           const body = await readBody(req);
           const text = field(body, "text", 16_000).trim();
           if (!text) throw badRequest("Введите текст сообщения");
+          const canDispatch = rooms.canDispatch(roomId, user.id);
+          if (body.triggerLeader === true && !canDispatch) {
+            throw new ApiError(403, "forbidden", "Только владелец или администратор комнаты может запускать лидера");
+          }
           const member = room.members.find(item => item.userId === user.id);
           const message = await roomCommand("rooms.messages.post", {
             authorId: user.id,
@@ -1326,10 +1364,6 @@ export async function createRelayServer(options: RelayOptions) {
             ? teamAgents.find(item => item.agentId?.toLowerCase() === mentionMatch[1].toLowerCase())
             : undefined;
           const explicitAssignee = typeof body.assignee === "string" && body.assignee.trim() ? body.assignee.trim() : undefined;
-          const canDispatch = rooms.canDispatch(roomId, user.id);
-          if (body.triggerLeader === true && !canDispatch) {
-            throw new ApiError(403, "forbidden", "Только владелец или администратор комнаты может запускать лидера");
-          }
           const shouldDispatch = (body.triggerLeader === true || mentionsLeader || Boolean(mentionedAgent) || Boolean(explicitAssignee)) && canDispatch;
           if (shouldDispatch) {
             const taskPrompt = mentionsLeader
@@ -1364,7 +1398,7 @@ export async function createRelayServer(options: RelayOptions) {
       }
       if (suffix === "events" && method === "GET") {
         const { roomCommand } = roomService(roomId);
-        const limit = Number(new URLSearchParams(search).get("limit") || 100);
+        const limit = clampQueryLimit(search, 100, 500);
         return json(res, 200, { events: unwrapList(await roomCommand("rooms.events.list", { limit }), "events") });
       }
       if (suffix === "tasks" && method === "GET") {
@@ -1404,7 +1438,15 @@ export async function createRelayServer(options: RelayOptions) {
         }
         if (method === "POST") {
           const body = await readBody(req);
+          if (body.content !== undefined && typeof body.content !== "string") throw badRequest("Invalid content");
           const content = typeof body.content === "string" ? body.content : "";
+          if (content.length > MAX_KNOWLEDGE_CONTENT_CHARS) throw badRequest("Текст заметки превышает допустимый размер");
+          if (body.title !== undefined && (typeof body.title !== "string" || body.title.length > 256)) {
+            throw badRequest("Invalid title");
+          }
+          if (body.filename !== undefined && (typeof body.filename !== "string" || body.filename.length > 128)) {
+            throw badRequest("Invalid filename");
+          }
           const title = typeof body.title === "string" && body.title.trim() ? body.title.trim() : undefined;
           const explicitFile = typeof body.filename === "string" && body.filename.trim() ? body.filename.trim() : undefined;
           if (!content.trim() && !title) throw badRequest("Укажите заголовок или текст заметки");
