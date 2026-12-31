@@ -59,14 +59,30 @@ pub fn save_config(home: &Path, cfg: &HostConfig) -> Result<()> {
     let path = config_path(home);
     let tmp = home.join(format!("config.json.{}.tmp", std::process::id()));
     let json = serde_json::to_string_pretty(cfg)?;
-    fs::write(&tmp, json).with_context(|| format!("Failed to write {}", tmp.display()))?;
+    write_private_synced(&tmp, json.as_bytes())
+        .with_context(|| format!("Failed to write {}", tmp.display()))?;
+    if let Err(err) = fs::rename(&tmp, &path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err).with_context(|| format!("Failed to move {}", path.display()));
+    }
+    Ok(())
+}
+
+/// Writes `bytes` to a new file that is private (0600) from the moment it is created and
+/// flushed to disk, so the host token is never briefly world-readable and a crash right after
+/// the rename cannot leave an empty config.
+fn write_private_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    fs::rename(&tmp, &path).with_context(|| format!("Failed to move {}", path.display()))?;
-    Ok(())
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 pub fn default_workspaces() -> Vec<String> {

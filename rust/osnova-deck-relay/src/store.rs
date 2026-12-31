@@ -288,12 +288,7 @@ impl Store {
         let tmp = self.path.with_extension(format!("json.{}", random_id("tmp")));
         let backup = self.path.with_extension("json.bak");
         let json = serde_json::to_string_pretty(&self.data)?;
-        fs::write(&tmp, json)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-        }
+        write_private_synced(&tmp, json.as_bytes())?;
         if self.path.exists() {
             let _ = fs::copy(&self.path, &backup);
             #[cfg(unix)]
@@ -309,4 +304,21 @@ impl Store {
         res?;
         Ok(())
     }
+}
+
+/// Writes `bytes` to a new file that is private (0600) from the moment it is created and
+/// flushed to disk, so secrets are never briefly world-readable and a crash right after the
+/// following rename cannot leave an empty or truncated store.
+fn write_private_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
