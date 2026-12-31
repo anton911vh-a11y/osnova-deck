@@ -72,7 +72,7 @@ const devtools = await import("../src/renderer/devtools.ts");
 beforeEach(() => {
   vi.clearAllMocks();
   S.hosts = [{
-    id: "h1", name: "MacBook Pro", platform: "darwin", version: "0.0.45", online: true,
+    id: "h1", name: "MacBook Pro", platform: "darwin", version: "0.0.46", online: true,
     pairedAt: "2026-01-01T00:00:00.000Z",
     agents: [
       { id: "claude", name: "Claude Code", kind: "acp", status: "running", capabilities: { chat: true, exec: true } },
