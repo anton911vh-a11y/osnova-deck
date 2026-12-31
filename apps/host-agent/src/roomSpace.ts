@@ -9,6 +9,9 @@ import {
 import { HostError, record, string, optionalString } from "./util.ts";
 
 const TTL_LOCK = 300_000;
+const MIN_LEASE_MS = 30_000;
+const MAX_LEASE_MS = 1_800_000;
+const DEFAULT_LEASE_MS = 300_000;
 const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const TASK_ID_PATTERN = /^rtask-\d{6}$/;
 const SAFE_NAME_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N}._ -]{0,127}$/u;
@@ -455,7 +458,7 @@ export class RoomSpace {
   }
 
   /** Взять задачу в работу (advisory lock). Повторный claim тем же исполнителем — новая попытка. */
-  async claimTask(payload: Record<string, unknown>): Promise<{ ok: boolean; taskId: string; attempts?: number }> {
+  async claimTask(payload: Record<string, unknown>): Promise<{ ok: boolean; taskId: string; attempts?: number; lease?: Record<string, unknown>; taskVersion?: number; reason?: string; dependencies?: string[]; holder?: string }> {
     return this.serialize(async () => {
       const taskId = assertTaskId(string(payload.taskId, "taskId"));
       const agentId = optionalString(payload.agentId, "agentId") ?? "system";
@@ -496,12 +499,28 @@ export class RoomSpace {
           Array.isArray(row.writeScope) && writeScopesOverlap(baseScope, (row.writeScope as unknown[]).filter((item): item is string => typeof item === "string")));
         if (conflicts) {
           await this.releaseLock(`task-${taskId}`);
-          return { ok: false, taskId, reason: "busy", holder: conflicts.assignee ?? undefined };
+          return { ok: false, taskId, reason: "busy", ...(typeof conflicts.assignee === "string" ? { holder: conflicts.assignee } : {}) };
         }
       }
       const attempts = (typeof base.attempts === "number" ? base.attempts : 0) + 1;
       const taskVersion = (typeof base.version === "number" ? base.version : 0) + 1;
       const dispatchPromptSha256 = createHash("sha256").update(String(base.prompt ?? base.title ?? ""), "utf8").digest("hex");
+      const rawTtl = payload.ttlMs === undefined ? DEFAULT_LEASE_MS : payload.ttlMs;
+      if (typeof rawTtl !== "number" || !Number.isInteger(rawTtl) || rawTtl < MIN_LEASE_MS || rawTtl > MAX_LEASE_MS) {
+        await this.releaseLock(`task-${taskId}`);
+        throw new HostError("bad-request", "ttlMs out of range");
+      }
+      const now = Date.now();
+      const lease = {
+        id: `lease-${randomUUID()}`,
+        kind: payload.leaseKind === "orchestration" ? "orchestration" : "execution",
+        holder: agentId,
+        attempt: attempts,
+        ttlMs: rawTtl,
+        expiresAt: now + rawTtl,
+        heartbeatBy: "agent",
+        startedAt: now,
+      };
       const updated = {
         ...base,
         status: "in_progress",
@@ -510,13 +529,116 @@ export class RoomSpace {
         attempts,
         version: taskVersion,
         dispatchPromptSha256,
-        startedAt: typeof base.startedAt === "number" ? base.startedAt : Date.now(),
+        lease,
+        startedAt: typeof base.startedAt === "number" ? base.startedAt : now,
+        updatedAt: now,
       };
       await this.writeJsonAtomic(this.path("tasks", `${taskId}.json`),
         { ...updated, spec: base.spec ?? base.prompt ?? base.title ?? taskId, result: base.result ?? null });
       await this.upsertQueue(updated);
-      await this.appendEvent("task.claimed", assigneeName ?? agentId, taskId, { attempts, assignee: agentId });
-      return { ok: true, taskId, attempts };
+      await this.appendEvent("task.claimed", assigneeName ?? agentId, taskId, { attempts, assignee: agentId, leaseId: lease.id, expiresAt: lease.expiresAt });
+      return { ok: true, taskId, attempts, lease, taskVersion };
+    });
+  }
+
+  private async loadBaseTask(taskId: string): Promise<Record<string, unknown>> {
+    const queue = await this.readQueue();
+    const index = queue.findIndex(row => row.id === taskId);
+    const meta = (await this.readJson<Record<string, unknown>>(this.path("tasks", `${taskId}.json`))) ?? {};
+    return { ...meta, ...(index >= 0 ? queue[index] : {}), id: taskId };
+  }
+
+  private async writeTaskRecord(updated: Record<string, unknown>): Promise<void> {
+    const { spec: existingSpec, result: existingResult, ...rest } = updated;
+    await this.writeJsonAtomic(this.path("tasks", `${updated.id}.json`), {
+      ...rest,
+      spec: existingSpec ?? updated.spec ?? updated.prompt ?? updated.title ?? updated.id,
+      result: existingResult ?? updated.result ?? null,
+    });
+    await this.upsertQueue(updated);
+  }
+
+  private async updateLockInfo(taskId: string, holder: string, ttlMs: number): Promise<void> {
+    try {
+      await writeFile(this.path("locks", `task-${taskId}.lock`, "info"), JSON.stringify({ holder, ts: Date.now(), ttl: ttlMs }));
+    } catch { /* lock already released/swept */ }
+  }
+
+  /** Extend an active execution lease after checking holder and leaseId. */
+  async heartbeatTask(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.serialize(async () => {
+      const taskId = assertTaskId(string(payload.taskId, "taskId"));
+      const leaseId = optionalString(payload.leaseId, "leaseId");
+      const agentId = optionalString(payload.agentId, "agentId");
+      const base = await this.loadBaseTask(taskId);
+      const lease = base.lease && typeof base.lease === "object" ? base.lease as Record<string, unknown> : undefined;
+      if (base.status !== "in_progress" || !lease) throw new HostError("conflict", "Task has no active lease");
+      if (leaseId && lease.id !== leaseId) throw new HostError("conflict", "Lease mismatch");
+      if (agentId && lease.holder !== agentId) throw new HostError("conflict", "Lease holder mismatch");
+      if (typeof lease.expiresAt === "number" && lease.expiresAt < Date.now()) {
+        throw new HostError("conflict", "Lease expired");
+      }
+      const ttlMs = payload.ttlMs === undefined ? (typeof lease.ttlMs === "number" ? lease.ttlMs : DEFAULT_LEASE_MS) : payload.ttlMs;
+      if (typeof ttlMs !== "number" || !Number.isInteger(ttlMs) || ttlMs < MIN_LEASE_MS || ttlMs > MAX_LEASE_MS) {
+        throw new HostError("bad-request", "ttlMs out of range");
+      }
+      const now = Date.now();
+      const updatedLease = { ...lease, ttlMs, expiresAt: now + ttlMs, heartbeatAt: now };
+      const updated = { ...base, lease: updatedLease, version: (typeof base.version === "number" ? base.version : 0) + 1, updatedAt: now };
+      await this.writeTaskRecord(updated);
+      await this.updateLockInfo(taskId, String(lease.holder), ttlMs);
+      return { ok: true, taskId, lease: updatedLease, taskVersion: updated.version };
+    });
+  }
+
+  /** Release an execution lease: retry -> open (if attempts remain), otherwise error. */
+  async releaseTask(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.serialize(async () => {
+      const taskId = assertTaskId(string(payload.taskId, "taskId"));
+      const leaseId = optionalString(payload.leaseId, "leaseId");
+      const agentId = optionalString(payload.agentId, "agentId");
+      const base = await this.loadBaseTask(taskId);
+      const lease = base.lease && typeof base.lease === "object" ? base.lease as Record<string, unknown> : undefined;
+      if (lease && leaseId && lease.id !== leaseId) throw new HostError("conflict", "Lease mismatch");
+      if (lease && agentId && lease.holder !== agentId) throw new HostError("conflict", "Lease holder mismatch");
+      const outcome = payload.outcome === "error" ? "error" : "retry";
+      const attempts = typeof base.attempts === "number" ? base.attempts : 0;
+      const maxAttempts = typeof base.maxAttempts === "number" ? base.maxAttempts : 3;
+      const status = outcome === "error" || attempts >= maxAttempts ? "error" : "open";
+      const now = Date.now();
+      const updated = { ...base, status, outcome: status === "error" ? "error" : base.outcome ?? null, lease: null,
+        version: (typeof base.version === "number" ? base.version : 0) + 1, updatedAt: now,
+        ...(status === "error" ? { finishedAt: now } : {}), ...(payload.reason ? { summary: String(payload.reason) } : {}) };
+      await this.writeTaskRecord(updated);
+      await this.releaseLock(`task-${taskId}`);
+      await this.appendEvent(status === "error" ? "task.error" : "task.released", agentId ?? String(lease?.holder ?? "system"), taskId, { outcome, reason: payload.reason ?? null });
+      return { ok: true, taskId, status };
+    });
+  }
+
+  /** Release expired execution leases; called lazily/manually until a background sweeper is wired. */
+  async sweepTasks(): Promise<Record<string, unknown>> {
+    return this.serialize(async () => {
+      const queue = await this.readQueue();
+      const now = Date.now();
+      const released: string[] = [];
+      for (const row of queue) {
+        const id = typeof row.id === "string" ? row.id : "";
+        if (!id || row.status !== "in_progress") continue;
+        const base = await this.loadBaseTask(id);
+        const lease = base.lease && typeof base.lease === "object" ? base.lease as Record<string, unknown> : undefined;
+        if (!lease || typeof lease.expiresAt !== "number" || lease.expiresAt >= now) continue;
+        const attempts = typeof base.attempts === "number" ? base.attempts : 0;
+        const maxAttempts = typeof base.maxAttempts === "number" ? base.maxAttempts : 3;
+        const status = attempts < maxAttempts ? "open" : "error";
+        const updated = { ...base, status, lease: null, version: (typeof base.version === "number" ? base.version : 0) + 1,
+          updatedAt: now, ...(status === "error" ? { finishedAt: now } : {}) };
+        await this.writeTaskRecord(updated);
+        await this.releaseLock(`task-${id}`);
+        await this.appendEvent("task.stuck", String(lease.holder ?? "system"), id, { previousLeaseId: lease.id, status });
+        released.push(id);
+      }
+      return { ok: true, released };
     });
   }
 
@@ -537,7 +659,7 @@ export class RoomSpace {
       const base: Record<string, unknown> = { ...meta, ...(index >= 0 ? queue[index] : {}), id: taskId };
       const updated = {
         ...base,
-        status, outcome, finishedAt: Date.now(), artifact: artifact ?? null,
+        status, outcome, finishedAt: Date.now(), artifact: artifact ?? null, lease: null,
         version: (typeof base.version === "number" ? base.version : 0) + 1,
         ...(assigneeName ? { assigneeName } : {}),
         ...(summary !== undefined ? { summary } : {}),
@@ -570,7 +692,7 @@ export class RoomSpace {
         status: "cancelled",
         outcome: "cancelled",
         finishedAt: Date.now(),
-        summary,
+        summary, lease: null,
         version: (typeof base.version === "number" ? base.version : 0) + 1,
         ...(assigneeName ? { assigneeName } : {}),
       };
@@ -996,7 +1118,7 @@ export class RoomSpace {
   /** Idempotent mutation wrapper: an opId replay returns the stored result; a different payload is a conflict. */
   async dispatch(cmd: string, payload: Record<string, unknown>): Promise<unknown> {
     const name = cmd.replace(/^rooms\./, "");
-    const mutating = /^(tasks\.(create|claim|finish|cancel)|knowledge\.(publish|delete)|messages\.post|team\.set|agents\.sync|manifest\.set)$/.test(name);
+    const mutating = /^(tasks\.(create|claim|finish|cancel|heartbeat|release|sweep)|knowledge\.(publish|delete)|messages\.post|team\.set|agents\.sync|manifest\.set)$/.test(name);
     const opId = typeof payload.opId === "string" && payload.opId.trim() ? payload.opId.trim() : undefined;
     const payloadSha256 = opId ? createHash("sha256").update(canonicalJson({ ...payload, opId: undefined }), "utf8").digest("hex") : "";
     if (mutating && opId) {
@@ -1018,6 +1140,9 @@ export class RoomSpace {
       case "tasks.claim": return this.claimTask(payload);
       case "tasks.finish": return this.finishTask(payload);
       case "tasks.cancel": return this.cancelTask(payload);
+      case "tasks.heartbeat": return this.heartbeatTask(payload);
+      case "tasks.release": return this.releaseTask(payload);
+      case "tasks.sweep": return this.sweepTasks();
       case "tasks.get": return this.getTask(payload);
       case "tasks.list": return this.listTasks();
       case "knowledge.list": return this.listKnowledge();

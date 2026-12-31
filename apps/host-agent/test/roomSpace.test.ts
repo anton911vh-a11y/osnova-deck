@@ -249,3 +249,39 @@ it("validates acceptance, dependsOn DAG and writeScope, and gates claims accordi
   expect(await space.claimTask({ taskId: taskE.taskId, agentId: "agent:h1:e" })).toMatchObject({ ok: true });
   expect(await space.claimTask({ taskId: taskF.taskId, agentId: "agent:h1:f" })).toMatchObject({ ok: true });
 });
+
+it("manages execution leases with heartbeat, release and sweep", async () => {
+  const space = new RoomSpace(home, "room_leases");
+  const created = await space.createTask({ title: "Lease me" });
+  const id = created.taskId;
+  await expect(space.claimTask({ taskId: id, agentId: "agent:h1:a", ttlMs: 1000 })).rejects.toMatchObject({ code: "bad-request" });
+  const claimed = await space.claimTask({ taskId: id, agentId: "agent:h1:a", ttlMs: 30_000 });
+  expect(claimed.ok).toBe(true);
+  expect(String(claimed.lease?.id)).toMatch(/^lease-/);
+  const leaseId = String(claimed.lease?.id);
+  const before = (await space.getTask({ taskId: id }))?.lease as Record<string, unknown>;
+  const beat = await space.heartbeatTask({ taskId: id, leaseId, agentId: "agent:h1:a", ttlMs: 60_000 });
+  expect(beat.ok).toBe(true);
+  expect(Number((beat.lease as Record<string, unknown>).expiresAt)).toBeGreaterThan(Number(before.expiresAt));
+  await expect(space.heartbeatTask({ taskId: id, leaseId: "lease-wrong" })).rejects.toMatchObject({ code: "conflict" });
+
+  const released = await space.releaseTask({ taskId: id, leaseId, agentId: "agent:h1:a", outcome: "retry", reason: "try later" });
+  expect(released).toMatchObject({ ok: true, status: "open" });
+  expect((await space.getTask({ taskId: id }))?.lease).toBeNull();
+  const reclaimed = await space.claimTask({ taskId: id, agentId: "agent:h1:a", ttlMs: 30_000 });
+  expect(reclaimed.ok).toBe(true);
+
+  const path = join(home, "shared", "rooms", "room_leases", "tasks", `${id}.json`);
+  const stored = JSON.parse(await readFile(path, "utf8"));
+  stored.lease.expiresAt = Date.now() - 1000;
+  await writeFile(path, JSON.stringify(stored));
+  const queuePath = join(home, "shared", "rooms", "room_leases", "tasks", "queue.jsonl");
+  const rows = (await readFile(queuePath, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+  rows.find((row: Record<string, unknown>) => row.id === id).lease.expiresAt = stored.lease.expiresAt;
+  await writeFile(queuePath, rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+  const swept = await space.sweepTasks();
+  expect(swept.released).toEqual([id]);
+  const after = await space.getTask({ taskId: id });
+  expect(after?.status).toBe("open");
+  expect(after?.lease).toBeNull();
+});
