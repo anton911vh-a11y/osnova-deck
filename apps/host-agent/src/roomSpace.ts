@@ -91,6 +91,86 @@ function actorKindOf(agent: string): "user" | "host" | "agent" | "service" | "sy
   return "system";
 }
 
+interface AcceptanceCriterion { id: string; kind: "static" | "executable"; text: string }
+
+function normalizeAcceptance(raw: unknown): AcceptanceCriterion[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw new HostError("bad-request", "Invalid acceptance");
+  if (raw.length > 20) throw new HostError("bad-request", "Too many acceptance criteria");
+  const out: AcceptanceCriterion[] = [];
+  const ids = new Set<string>();
+  raw.forEach((item, index) => {
+    let id = `AC-${index + 1}`;
+    let kind: "static" | "executable" = "static";
+    let text = "";
+    if (typeof item === "string") {
+      text = item.trim();
+    } else {
+      const criterion = record(item);
+      text = typeof criterion.text === "string" ? criterion.text.trim() : "";
+      if (criterion.id !== undefined) id = string(criterion.id, "acceptance.id");
+      if (criterion.kind !== undefined) {
+        if (criterion.kind !== "static" && criterion.kind !== "executable") throw new HostError("bad-request", "Invalid acceptance kind");
+        kind = criterion.kind;
+      }
+    }
+    if (!text) throw new HostError("bad-request", "Empty acceptance criterion");
+    if (ids.has(id)) throw new HostError("bad-request", "Duplicate acceptance id");
+    ids.add(id);
+    out.push({ id, kind, text });
+  });
+  return out;
+}
+
+function normalizeWriteScope(raw: unknown): string[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) throw new HostError("bad-request", "Invalid writeScope");
+  if (raw.length > 64) throw new HostError("bad-request", "Too many writeScope entries");
+  return raw.map(item => {
+    const value = string(item, "writeScope");
+    if (value.length > 512 || value.includes("\\") || value.startsWith("/") || /^[A-Za-z]:/.test(value)) {
+      throw new HostError("bad-request", "Invalid writeScope path");
+    }
+    const parts = value.split("/").filter(Boolean);
+    if (!parts.length || parts.some(part => part === "." || part === "..")) throw new HostError("bad-request", "Invalid writeScope path");
+    return parts.join("/");
+  });
+}
+
+/** Explicit advisory write scopes overlap only when one is an ancestor of the other; empty = read-only. */
+function writeScopesOverlap(a: string[], b: string[]): boolean {
+  if (!a.length || !b.length) return false;
+  if (a.includes("**") || b.includes("**")) return true;
+  return a.some(left => b.some(right => left === right || left.startsWith(right + "/") || right.startsWith(left + "/")));
+}
+
+function taskDependencyList(row: Record<string, unknown>): string[] {
+  return Array.isArray(row.dependsOn) ? row.dependsOn.filter((item): item is string => typeof item === "string") : [];
+}
+
+function assertDependencyGraph(queue: Record<string, unknown>[], newId: string, dependsOn: string[]): void {
+  const graph = new Map<string, string[]>();
+  for (const row of queue) {
+    const id = typeof row.id === "string" ? row.id : "";
+    if (id) graph.set(id, taskDependencyList(row));
+  }
+  for (const dependency of dependsOn) {
+    if (dependency === newId) throw new HostError("bad-request", "Task cannot depend on itself");
+    if (!graph.has(dependency)) throw new HostError("bad-request", "Unknown dependency");
+  }
+  graph.set(newId, dependsOn);
+  const state = new Map<string, number>();
+  const visit = (id: string) => {
+    const mark = state.get(id) ?? 0;
+    if (mark === 1) throw new HostError("bad-request", "Task dependency cycle");
+    if (mark === 2) return;
+    state.set(id, 1);
+    for (const dependency of graph.get(id) ?? []) visit(dependency);
+    state.set(id, 2);
+  };
+  for (const id of graph.keys()) visit(id);
+}
+
 export interface RoomAgent {
   id: string;
   harness: string;
@@ -344,13 +424,23 @@ export class RoomSpace {
         : (Array.isArray(payload.dependsOn) ? payload.dependsOn.map(item => assertTaskId(string(item, "dependsOn"))) : (() => { throw new HostError("bad-request", "Invalid dependsOn"); })());
       const rawMaxAttempts = typeof payload.maxAttempts === "number" && Number.isInteger(payload.maxAttempts) ? payload.maxAttempts : 3;
       const maxAttempts = Math.max(1, Math.min(20, rawMaxAttempts));
+      const acceptance = normalizeAcceptance(payload.acceptance);
+      const writeScope = normalizeWriteScope(payload.writeScope);
+      const workspaceModeRaw = payload.workspaceMode === undefined ? "room_host" : payload.workspaceMode;
+      if (workspaceModeRaw !== "room_host" && workspaceModeRaw !== "bound" && workspaceModeRaw !== "snapshot") {
+        throw new HostError("bad-request", "Invalid workspaceMode");
+      }
+      const priority = payload.priority === undefined ? "normal" : string(payload.priority, "priority");
       const createdBy = optionalString(payload.createdBy, "createdBy");
       const createdByName = optionalString(payload.createdByName, "createdByName");
       const queue = await this.readQueue();
       const id = this.nextTaskId(new Set(queue.map(row => typeof row.id === "string" ? row.id : "")));
+      assertDependencyGraph(queue, id, dependsOn);
       const rec = {
         id, title, prompt, scope: "room", status: "open", createdAt: Date.now(),
         assignee, model, parentId, attempts: 0, maxAttempts, dependsOn,
+        acceptance, priority, workspaceMode: workspaceModeRaw, version: 1,
+        ...(writeScope !== undefined ? { writeScope } : {}),
         ...(assigneeName ? { assigneeName } : {}),
         ...(createdBy ? { createdBy } : {}),
         ...(createdByName ? { createdByName } : {}),
@@ -385,13 +475,41 @@ export class RoomSpace {
       const index = queue.findIndex(row => row.id === taskId);
       const meta = (await this.readJson<Record<string, unknown>>(this.path("tasks", `${taskId}.json`))) ?? {};
       const base: Record<string, unknown> = { ...meta, ...(index >= 0 ? queue[index] : {}), id: taskId };
+      const deps = taskDependencyList(base);
+      if (deps.length) {
+        const currentRows = await this.readQueue();
+        const unmet: string[] = [];
+        for (const dep of deps) {
+          const row = currentRows.find(entry => entry.id === dep);
+          const depMeta = row ?? (await this.readJson<Record<string, unknown>>(this.path("tasks", `${dep}.json`))) ?? {};
+          if (depMeta.status !== "done") unmet.push(dep);
+        }
+        if (unmet.length) {
+          await this.releaseLock(`task-${taskId}`);
+          return { ok: false, taskId, reason: "dependencies", dependencies: unmet };
+        }
+      }
+      const baseScope = Array.isArray(base.writeScope) ? base.writeScope.filter((item): item is string => typeof item === "string") : undefined;
+      if (baseScope && baseScope.length) {
+        const rows = await this.readQueue();
+        const conflicts = rows.find(row => row.id !== taskId && row.status === "in_progress" &&
+          Array.isArray(row.writeScope) && writeScopesOverlap(baseScope, (row.writeScope as unknown[]).filter((item): item is string => typeof item === "string")));
+        if (conflicts) {
+          await this.releaseLock(`task-${taskId}`);
+          return { ok: false, taskId, reason: "busy", holder: conflicts.assignee ?? undefined };
+        }
+      }
       const attempts = (typeof base.attempts === "number" ? base.attempts : 0) + 1;
+      const taskVersion = (typeof base.version === "number" ? base.version : 0) + 1;
+      const dispatchPromptSha256 = createHash("sha256").update(String(base.prompt ?? base.title ?? ""), "utf8").digest("hex");
       const updated = {
         ...base,
         status: "in_progress",
         assignee: agentId,
         ...(assigneeName ? { assigneeName } : {}),
         attempts,
+        version: taskVersion,
+        dispatchPromptSha256,
         startedAt: typeof base.startedAt === "number" ? base.startedAt : Date.now(),
       };
       await this.writeJsonAtomic(this.path("tasks", `${taskId}.json`),
@@ -420,6 +538,7 @@ export class RoomSpace {
       const updated = {
         ...base,
         status, outcome, finishedAt: Date.now(), artifact: artifact ?? null,
+        version: (typeof base.version === "number" ? base.version : 0) + 1,
         ...(assigneeName ? { assigneeName } : {}),
         ...(summary !== undefined ? { summary } : {}),
       };
@@ -452,6 +571,7 @@ export class RoomSpace {
         outcome: "cancelled",
         finishedAt: Date.now(),
         summary,
+        version: (typeof base.version === "number" ? base.version : 0) + 1,
         ...(assigneeName ? { assigneeName } : {}),
       };
       await this.writeJsonAtomic(this.path("tasks", `${taskId}.json`),

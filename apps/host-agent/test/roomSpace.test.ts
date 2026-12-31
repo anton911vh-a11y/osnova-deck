@@ -218,3 +218,33 @@ it("rejects Windows-reserved, trailing-dot and non-NFC knowledge names", async (
   }
   await expect(space.publishKnowledge({ filename: "конспект.md", content: "x" })).resolves.toMatchObject({ version: 1 });
 });
+
+it("validates acceptance, dependsOn DAG and writeScope, and gates claims accordingly", async () => {
+  const space = new RoomSpace(home, "room_planning");
+  const taskA = await space.createTask({
+    title: "A", prompt: "Do A", acceptance: ["first", { id: "X-2", kind: "executable", text: "run it" }], writeScope: ["src/"],
+  });
+  const taskB = await space.createTask({ title: "B", prompt: "After A", dependsOn: [taskA.taskId] });
+  expect((await space.getTask({ taskId: taskA.taskId })).acceptance).toEqual([
+    { id: "AC-1", kind: "static", text: "first" },
+    { id: "X-2", kind: "executable", text: "run it" },
+  ]);
+  await expect(space.createTask({ title: "Bad dep", dependsOn: ["rtask-999999"] })).rejects.toMatchObject({ code: "bad-request" });
+  await expect(space.createTask({ title: "Bad scope", writeScope: ["/etc/passwd"] })).rejects.toMatchObject({ code: "bad-request" });
+
+  expect(await space.claimTask({ taskId: taskB.taskId, agentId: "agent:h1:b" })).toMatchObject({ ok: false, reason: "dependencies" });
+  expect(await space.claimTask({ taskId: taskA.taskId, agentId: "agent:h1:a" })).toMatchObject({ ok: true });
+  const inProgressA = await space.getTask({ taskId: taskA.taskId });
+  expect(inProgressA.dispatchPromptSha256).toMatch(/^[a-f0-9]{64}$/);
+  await space.finishTask({ taskId: taskA.taskId, agentId: "agent:h1:a", outcome: "done" });
+  expect(await space.claimTask({ taskId: taskB.taskId, agentId: "agent:h1:b" })).toMatchObject({ ok: true });
+
+  const taskC = await space.createTask({ title: "C", writeScope: ["src/"] });
+  const taskD = await space.createTask({ title: "D", writeScope: ["src/sub"] });
+  const taskE = await space.createTask({ title: "E", writeScope: ["docs/"] });
+  const taskF = await space.createTask({ title: "F" });
+  expect(await space.claimTask({ taskId: taskC.taskId, agentId: "agent:h1:c" })).toMatchObject({ ok: true });
+  expect(await space.claimTask({ taskId: taskD.taskId, agentId: "agent:h1:d" })).toMatchObject({ ok: false, reason: "busy" });
+  expect(await space.claimTask({ taskId: taskE.taskId, agentId: "agent:h1:e" })).toMatchObject({ ok: true });
+  expect(await space.claimTask({ taskId: taskF.taskId, agentId: "agent:h1:f" })).toMatchObject({ ok: true });
+});
