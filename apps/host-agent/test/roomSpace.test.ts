@@ -192,3 +192,21 @@ it("records minimal knowledge provenance and _history on every publish", async (
   expect(archived).toHaveLength(2);
   expect(await readFile(join(home, "shared", "rooms", "room_history", "knowledge", "_drafts", "bob", "plan.md"), "utf8").catch(() => "")).toBe("");
 });
+
+it("assigns room event seq/eventId and makes mutations idempotent by opId", async () => {
+  const space = new RoomSpace(home, "room_seq");
+  const first = await space.dispatch("rooms.tasks.create", { title: "Once", opId: "op-create-1" });
+  const replay = await space.dispatch("rooms.tasks.create", { title: "Once", opId: "op-create-1" });
+  expect(replay).toEqual(first);
+  expect(await space.listTasks()).toHaveLength(1);
+  await expect(space.dispatch("rooms.tasks.create", { title: "Different", opId: "op-create-1" }))
+    .rejects.toMatchObject({ code: "conflict" });
+  await space.dispatch("rooms.tasks.create", { title: "Second" });
+  const events = await space.listEvents({ order: "asc" });
+  expect(events.map(event => event.seq)).toEqual([1, 2]);
+  expect(events.every(event => typeof event.eventId === "string" && event.eventId.length > 0)).toBe(true);
+  const after = await space.listEvents({ afterSeq: 1 });
+  expect(after.map(event => event.seq)).toEqual([2]);
+  const latest = await space.listEvents({ limit: 1 });
+  expect(latest.map(event => event.seq)).toEqual([2]);
+});

@@ -724,6 +724,10 @@ export interface RoomEvent {
   agent: string;
   taskId?: string;
   payload?: Record<string, unknown>;
+  /** Monotonic room event sequence; legacy events written before v3.1 have no seq (treated as 0). */
+  seq?: number;
+  eventId?: string;
+  actorKind?: "user" | "host" | "agent" | "service" | "system";
 }
 
 export interface RoomStreamEvent {

@@ -70,6 +70,21 @@ function assertTaskId(value: string): string {
   return value;
 }
 
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return "[" + value.map(canonicalJson).join(",") + "]";
+  const record = value as Record<string, unknown>;
+  return "{" + Object.keys(record).sort().map(key => JSON.stringify(key) + ":" + canonicalJson(record[key])).join(",") + "}";
+}
+
+function actorKindOf(agent: string): "user" | "host" | "agent" | "service" | "system" {
+  if (agent.startsWith("user:")) return "user";
+  if (agent.startsWith("host:")) return "host";
+  if (agent.startsWith("agent:")) return "agent";
+  if (agent.startsWith("svc:")) return "service";
+  return "system";
+}
+
 export interface RoomAgent {
   id: string;
   harness: string;
@@ -132,7 +147,15 @@ export class RoomSpace {
   }
 
   private async appendEvent(type: string, agent: string, taskId: string | undefined, payload: Record<string, unknown> = {}): Promise<void> {
-    const line = JSON.stringify({ ts: Date.now(), type, agent, taskId, payload }) + "\n";
+    const metaDir = this.path("meta");
+    await mkdir(metaDir, { recursive: true });
+    const seqPath = join(metaDir, "seq.json");
+    const state = await this.readJson<{ seq?: number }>(seqPath);
+    const seq = (typeof state?.seq === "number" ? state.seq : 0) + 1;
+    await this.writeJsonAtomic(seqPath, { seq });
+    const line = JSON.stringify({
+      seq, eventId: `ev-${randomUUID()}`, ts: Date.now(), type, agent, actorKind: actorKindOf(agent), taskId, payload,
+    }) + "\n";
     await writeFile(this.path("events", "events.jsonl"), line, { flag: "a" });
   }
 
@@ -711,7 +734,16 @@ export class RoomSpace {
         return [];
       }
     });
-    return events.slice(-limit).reverse();
+    const afterSeq = typeof payload.afterSeq === "number" && Number.isFinite(payload.afterSeq) ? payload.afterSeq : undefined;
+    const afterTs = typeof payload.afterTs === "number" && Number.isFinite(payload.afterTs) ? payload.afterTs : undefined;
+    const afterEventId = typeof payload.afterEventId === "string" ? payload.afterEventId : undefined;
+    let filtered = events;
+    if (afterSeq !== undefined) filtered = filtered.filter(event => (event.seq ?? 0) > afterSeq);
+    if (afterTs !== undefined) {
+      filtered = filtered.filter(event => event.ts > afterTs || (event.ts === afterTs && Boolean(afterEventId) && event.eventId === afterEventId));
+    }
+    const ascending = payload.order === "asc" || (afterSeq !== undefined && payload.order === undefined);
+    return ascending ? filtered.slice(0, limit) : filtered.slice(-limit).reverse();
   }
 
   /** A legacy room without manifest.json behaves exactly like v0.0.45 (reviewMode=off, schemaVersion=1). */
@@ -814,7 +846,46 @@ export class RoomSpace {
     });
   }
 
+  private async findOp(opId: string): Promise<Record<string, unknown> | undefined> {
+    try {
+      const text = await readFile(this.path("meta", "ops.jsonl"), "utf8");
+      let found: Record<string, unknown> | undefined;
+      for (const line of text.split("\n")) {
+        if (!line.trim()) continue;
+        try {
+          const row = JSON.parse(line) as Record<string, unknown>;
+          if (row.opId === opId) found = row;
+        } catch { /* skip malformed row */ }
+      }
+      return found;
+    } catch { return undefined; }
+  }
+
+  private async recordOp(opId: string, command: string, payloadSha256: string, result: unknown): Promise<void> {
+    await mkdir(this.path("meta"), { recursive: true });
+    const line = JSON.stringify({ opId, command, payloadSha256, result: result ?? null, createdAt: Date.now() }) + "\n";
+    await writeFile(this.path("meta", "ops.jsonl"), line, { flag: "a" });
+  }
+
+  /** Idempotent mutation wrapper: an opId replay returns the stored result; a different payload is a conflict. */
   async dispatch(cmd: string, payload: Record<string, unknown>): Promise<unknown> {
+    const name = cmd.replace(/^rooms\./, "");
+    const mutating = /^(tasks\.(create|claim|finish|cancel)|knowledge\.(publish|delete)|messages\.post|team\.set|agents\.sync|manifest\.set)$/.test(name);
+    const opId = typeof payload.opId === "string" && payload.opId.trim() ? payload.opId.trim() : undefined;
+    const payloadSha256 = opId ? createHash("sha256").update(canonicalJson({ ...payload, opId: undefined }), "utf8").digest("hex") : "";
+    if (mutating && opId) {
+      const previous = await this.findOp(opId);
+      if (previous) {
+        if (previous.payloadSha256 !== payloadSha256) throw new HostError("conflict", "opId was already used with a different payload");
+        return previous.result;
+      }
+    }
+    const result = await this.dispatchInner(cmd, payload);
+    if (mutating && opId) await this.recordOp(opId, cmd, payloadSha256, result);
+    return result;
+  }
+
+  private async dispatchInner(cmd: string, payload: Record<string, unknown>): Promise<unknown> {
     const name = cmd.replace(/^rooms\./, "");
     switch (name) {
       case "tasks.create": return this.createTask(payload);
