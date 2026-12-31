@@ -142,3 +142,35 @@ it("supports knowledge CRUD, cancelTask, room messages, events and serialized wr
   expect(events.some(ev => ev.type === "knowledge.deleted")).toBe(true);
   expect(events.some(ev => ev.type === "message.posted")).toBe(true);
 });
+
+it("serves a conservative legacy manifest and persists validated policy updates", async () => {
+  const space = new RoomSpace(home, "room_manifest");
+  const legacy = await space.getManifest();
+  expect(legacy.exists).toBe(false);
+  expect(legacy.manifest).toMatchObject({ schemaVersion: 1, protocolMin: 1, version: 0, policy: { reviewMode: "off" } });
+
+  const saved = await space.setManifest({
+    manifestPatch: { policy: { allowSameHarnessReview: true }, limits: { maxRounds: 3 } },
+    expectedVersion: 0,
+    opId: "op-manifest-1",
+  });
+  expect(saved.manifest).toMatchObject({
+    schemaVersion: 2, protocolMin: 2, version: 1, roomId: "room_manifest",
+    policy: { reviewMode: "off", allowSameHarnessReview: true }, limits: { maxRounds: 3 },
+  });
+  const stored = await space.getManifest();
+  expect(stored.exists).toBe(true);
+  expect(stored.manifest.version).toBe(1);
+
+  await expect(space.setManifest({ manifestPatch: { policy: { reviewMode: "off" } }, expectedVersion: 0 }))
+    .rejects.toMatchObject({ code: "conflict" });
+  await expect(space.setManifest({ manifestPatch: { features: { review: true } }, expectedVersion: 1 }))
+    .rejects.toMatchObject({ code: "conflict" });
+  await expect(space.setManifest({ manifestPatch: { policy: { reviewMode: "required" } }, expectedVersion: 1 }))
+    .rejects.toMatchObject({ code: "conflict" });
+  await expect(space.setManifest({ manifestPatch: { limits: { maxRounds: 99 } }, expectedVersion: 1 }))
+    .rejects.toMatchObject({ code: "bad-request" });
+  await expect(space.setManifest({ manifestPatch: { unknown: true }, expectedVersion: 1 }))
+    .rejects.toMatchObject({ code: "bad-request" });
+  expect((await space.getManifest()).manifest.version).toBe(1);
+});

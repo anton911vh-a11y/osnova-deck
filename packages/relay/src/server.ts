@@ -6,8 +6,10 @@ import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import WebSocket, { WebSocketServer } from "ws";
 import {
-  CONTRACT_VERSION, HOST_ID_HEADER, nowIso, randomId, SESSION_COOKIE, uiMountFor, VERSION_HEADER,
-  type AgentInfo, type EventFrame, type HostAccessInfo, type HostAccessRole, type HostConnectCode, type HostMember, type HostSummary, type User,
+  CONTRACT_VERSION, HOST_ID_HEADER, nowIso, randomId, ROOM_MANIFEST_FEATURES, ROOM_MANIFEST_LIMITS, ROOM_MANIFEST_POLICY,
+  SESSION_COOKIE, uiMountFor, VERSION_HEADER,
+  type AgentInfo, type EventFrame, type HostAccessInfo, type HostAccessRole, type HostConnectCode, type HostMember,
+  type HostSummary, type RoomManifest, type User,
 } from "../../protocol/src/index.ts";
 import { attachAcp } from "./acp.ts";
 import { Auth } from "./auth.ts";
@@ -1213,6 +1215,10 @@ export async function createRelayServer(options: RelayOptions) {
       return hostRequest(req, res, user, host, role, hostPath[2], search);
     }
 
+    const legacyRoomManifest = (roomId: string): RoomManifest => ({
+      schemaVersion: 1, protocolMin: 1, roomId, version: 0, createdAt: 0, updatedAt: 0,
+      policy: { ...ROOM_MANIFEST_POLICY }, features: { ...ROOM_MANIFEST_FEATURES }, limits: { ...ROOM_MANIFEST_LIMITS },
+    });
     const roomService = (roomId: string) => {
       const room = rooms.get(roomId, user.id);
       const roomHost = store.snapshot.hosts.find(row => row.id === room.hostId);
@@ -1241,7 +1247,17 @@ export async function createRelayServer(options: RelayOptions) {
       const roomId = decodeURIComponent(roomPath[1]);
       const suffix = roomPath[2];
       if (!suffix) {
-        if (method === "GET") return json(res, 200, { room: rooms.get(roomId, user.id) });
+        if (method === "GET") {
+          const room = rooms.get(roomId, user.id);
+          const online = Boolean(tunnels.get(room.hostId)?.online);
+          const manifest = room.manifest ?? legacyRoomManifest(room.id);
+          return json(res, 200, {
+            room,
+            manifest,
+            protocolMin: manifest.protocolMin,
+            policyStale: !online || !room.manifest,
+          });
+        }
         if (method === "PATCH") {
           const room = rooms.rename(roomId, user.id, await readBody(req));
           broadcastRoom(roomId, "room.updated");
@@ -1252,6 +1268,55 @@ export async function createRelayServer(options: RelayOptions) {
           rooms.remove(roomId, user.id);
           revokeRoomSockets(roomId, () => true, "Room deleted");
           return json(res, 204);
+        }
+        throw notFound();
+      }
+      if (suffix === "policy") {
+        if (method === "GET") {
+          const { room, roomCommand } = roomService(roomId);
+          let manifest = room.manifest;
+          let exists = Boolean(room.manifest);
+          let policyStale = !manifest;
+          try {
+            const raw = asObject(await roomCommand("rooms.manifest.get", {}));
+            const nextManifest = raw?.manifest as RoomManifest | undefined;
+            if (nextManifest && typeof nextManifest === "object") {
+              manifest = nextManifest;
+              exists = raw?.exists === true;
+              policyStale = false;
+              rooms.cacheManifest(roomId, nextManifest);
+            }
+          } catch {
+            policyStale = true;
+          }
+          if (!manifest) {
+            manifest = legacyRoomManifest(room.id);
+            exists = false;
+            policyStale = true;
+          }
+          return json(res, 200, { manifest, exists, policyStale, protocolMin: manifest.protocolMin });
+        }
+        if (method === "PATCH") {
+          const room = rooms.assertAdmin(roomId, user.id);
+          const { roomCommand } = roomService(roomId);
+          const body = asObject(await readBody(req)) ?? {};
+          let baseManifest = room.manifest;
+          if (body.expectedVersion === undefined) {
+            try {
+              const raw = asObject(await roomCommand("rooms.manifest.get", {}));
+              if (raw?.manifest) baseManifest = raw.manifest as RoomManifest;
+            } catch { /* the set below will report the host failure */ }
+          }
+          const expectedVersion = typeof body.expectedVersion === "number" ? body.expectedVersion : (baseManifest?.version ?? 0);
+          const directPatch = { policy: body.policy, features: body.features, limits: body.limits };
+          const manifestPatch = asObject(body.manifestPatch) ?? Object.fromEntries(Object.entries(directPatch).filter(([, value]) => value !== undefined));
+          const opId = typeof body.opId === "string" && body.opId.trim() ? body.opId : randomId("op");
+          const rawResult = asObject(await roomCommand("rooms.manifest.set", { manifestPatch, expectedVersion, opId }));
+          const manifest = rawResult?.manifest as RoomManifest | undefined;
+          if (!manifest) throw new ApiError(500, "internal", "Host returned no manifest");
+          rooms.cacheManifest(roomId, manifest);
+          broadcastRoom(roomId, "policy.updated", { version: manifest.version });
+          return json(res, 200, { manifest, policyStale: false });
         }
         throw notFound();
       }

@@ -682,6 +682,67 @@ describe("relay API and tunnel", () => {
       .toMatchObject({ payload: expect.objectContaining({ roomId, taskId: "rtask-000001", outcome: "done" }) });
   });
 
+  it("serves and caches room policy via the room host and enforces admin role", async () => {
+    const env = await setup();
+    const owner = await env.register();
+    const ownerHost = await env.pair(owner.accessToken);
+    const friend = await env.register({ email: "policy-member@example.com", password: "example password", displayName: "Policy member" });
+    let manifest: Record<string, any> = {
+      schemaVersion: 1, protocolMin: 1, roomId: "", version: 0, createdAt: 0, updatedAt: 0,
+      policy: { reviewMode: "off", allowSameHarnessReview: false, allowOwnerConflictOverride: false, requireSecondOwnerForConflictOverride: true },
+      features: { review: false, knowledgeVersions: false, dependencies: false, writeScopes: false, artifacts: false, capabilityAuth: false },
+      limits: { maxRounds: 2 },
+    };
+    let exists = false;
+    let setPayload: Record<string, any> | undefined;
+    await fakeHost(env, ownerHost, (frame, send) => {
+      if (frame.type !== "cmd") return;
+      if (frame.cmd === "rooms.manifest.get") {
+        send({ type: "cmd.result", id: frame.id, ok: true, payload: { manifest, exists } });
+      } else if (frame.cmd === "rooms.manifest.set") {
+        const payload = frame.payload as Record<string, any>;
+        setPayload = payload;
+        if (payload.expectedVersion !== manifest.version) {
+          send({ type: "cmd.result", id: frame.id, ok: false, error: { code: "conflict", message: "manifest version conflict" } });
+          return;
+        }
+        manifest = { ...manifest, ...payload.manifestPatch, version: manifest.version + 1, schemaVersion: 2, protocolMin: 2 };
+        exists = true;
+        send({ type: "cmd.result", id: frame.id, ok: true, payload: { manifest } });
+      } else {
+        send({ type: "cmd.result", id: frame.id, ok: true, payload: {} });
+      }
+    });
+    const created = await env.api("/v1/rooms", "POST", { name: "Policy room", projectPath: "/work", hostId: ownerHost.hostId }, owner.accessToken);
+    const roomId = (await body<{ room: { id: string } }>(created)).room.id;
+    manifest.roomId = roomId;
+
+    const initial = await env.api(`/v1/rooms/${roomId}/policy`, "GET", undefined, owner.accessToken);
+    expect(initial.status).toBe(200);
+    expect(await body(initial)).toMatchObject({ exists: false, policyStale: false, protocolMin: 1, manifest: { schemaVersion: 1, version: 0 } });
+
+    await env.api(`/v1/rooms/${roomId}/members`, "POST", { userId: friend.user.id }, owner.accessToken);
+    await env.api(`/v1/rooms/${roomId}/join`, "POST", {}, friend.accessToken);
+    const forbidden = await env.api(`/v1/rooms/${roomId}/policy`, "PATCH", { manifestPatch: { policy: { allowSameHarnessReview: true } }, expectedVersion: 0 }, friend.accessToken);
+    expect(forbidden.status).toBe(403);
+    expect(setPayload).toBeUndefined();
+
+    const patched = await env.api(`/v1/rooms/${roomId}/policy`, "PATCH", {
+      manifestPatch: { policy: { allowSameHarnessReview: true }, limits: { maxRounds: 3 } },
+      expectedVersion: 0,
+      opId: "op-policy-1",
+    }, owner.accessToken);
+    expect(patched.status).toBe(200);
+    expect(await body(patched)).toMatchObject({ policyStale: false, manifest: { version: 1, schemaVersion: 2, protocolMin: 2, policy: { allowSameHarnessReview: true }, limits: { maxRounds: 3 } } });
+    expect(setPayload).toMatchObject({ expectedVersion: 0, opId: "op-policy-1", manifestPatch: { policy: { allowSameHarnessReview: true } } });
+
+    const roomView = await env.api(`/v1/rooms/${roomId}`, "GET", undefined, owner.accessToken);
+    expect(roomView.status).toBe(200);
+    expect(await body(roomView)).toMatchObject({ protocolMin: 2, policyStale: false, manifest: { version: 1, policy: { allowSameHarnessReview: true } } });
+    const cached = await env.api(`/v1/rooms/${roomId}/policy`, "GET", undefined, owner.accessToken);
+    expect(await body(cached)).toMatchObject({ exists: true, manifest: { version: 1 } });
+  });
+
   it("creates a room from hostIds (desktop client payload) and validates name/path", async () => {
     const env = await setup();
     const owner = await env.register();

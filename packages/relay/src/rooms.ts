@@ -1,11 +1,11 @@
 import {
   harnessModelCatalog, nowIso, randomId,
-  type Room, type RoomInvitation, type RoomInvitationView, type RoomMember, type RoomRole, type RoomTeam, type RoomTeamActor,
+  type RoomManifest, type Room, type RoomInvitation, type RoomInvitationView, type RoomMember, type RoomRole, type RoomTeam, type RoomTeamActor,
   type RoomTeamCatalog, type RoomTeamCatalogAgent, type RoomTeamCatalogHost, type RoomTeamCatalogUser, type RoomTeamView,
 } from "../../protocol/src/index.ts";
 import { Store } from "./store.ts";
 import { ApiError, badRequest, field } from "./http.ts";
-import { expires, isLive } from "./store.ts";
+import { digest, expires, isLive } from "./store.ts";
 
 export const INVITATION_TTL_MS = 7 * 24 * 3600 * 1000; // 7 days
 
@@ -414,6 +414,25 @@ export class Rooms {
       return { id: member.userId, displayName: member.displayName, email: member.email, role: member.role, hosts };
     });
     return { roomId: room.id, users };
+  }
+
+  /** Owner/admin of the room — required for manifest/policy mutations and admin operations. */
+  assertAdmin(roomId: string, userId: string): Room {
+    const room = this.get(roomId, userId);
+    requireRole(room, userId, ["owner", "admin"]);
+    return room;
+  }
+
+  /** Cache the last manifest returned by the room host so offline GETs stay read-only and explicit about staleness. */
+  cacheManifest(roomId: string, manifest: RoomManifest): Room {
+    return this.store.update(data => {
+      const room = data.rooms.find(row => row.id === roomId);
+      if (!room) throw new ApiError(404, "not-found", "Комната не найдена");
+      room.manifest = manifest;
+      room.manifestHash = digest(JSON.stringify(manifest));
+      room.manifestSyncedAt = nowIso();
+      return structuredClone(room);
+    });
   }
 
   private assertHostAllowed(room: Room, hostId: string): void {

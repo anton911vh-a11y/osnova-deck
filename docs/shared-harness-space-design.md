@@ -151,6 +151,7 @@
   "schemaVersion": 2,
   "protocolMin": 2,
   "roomId": "room_abc",
+  "version": 1,
   "createdAt": 1760000000000,
   "updatedAt": 1760000000000,
   "policy": {
@@ -190,7 +191,7 @@
 }
 ```
 
-- `schemaVersion`/`protocolMin` — версия контракта комнаты; клиент/агент ниже `protocolMin` получает `409 upgrade-required` на новые мутации.
+- `schemaVersion`/`protocolMin` — версия контракта комнаты; клиент/агент ниже `protocolMin` получает `409 upgrade-required` на новые мутации. `version` — целочисленная версия манифеста для CAS (`expectedVersion`); 0 у legacy-комнаты без `manifest.json`.
 - `manifest.json` создаёт хост комнаты лениво при первом использовании комнаты (create/bind) с дефолтами из `protocolMin`/запроса; `rooms.manifest.get/set` (и `PATCH /v1/rooms/{id}/policy`) меняет `policy`/`features`/`limits` только owner/admin с `expectedVersion`, `opId`, auth-envelope и событием `policy.updated`. `schemaVersion`/`protocolMin` понижать нельзя; включать `review`/`knowledgeVersions`/`capabilityAuth` можно только если у хоста есть соответствующие возможности (Node/Rust parity), иначе `409`.
 - Relay хранит `lastKnownManifestHash`/`lastKnownPolicy` в `store.rooms` (обновляется событиями/ответами хоста). При офлайн-хосте `GET /v1/rooms/{id}` отдаёт кэш с `policyStale:true`; если кэша нет — консервативный fallback `reviewMode:"off"`, `protocolMin` из protocol клиента, запись запрещена до синка.
 - `policy.reviewMode`: `off` — legacy (по умолчанию существующие комнаты без манифеста); `advisory` — ревью-запись создаётся как предупреждение, но не блокирует `done`; `required` — по умолчанию для новых комнат protocol ≥ 2, `done` только после `approved` или human-review/audited exemption.

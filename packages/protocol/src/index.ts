@@ -499,6 +499,116 @@ export interface RoomTeam {
   autoFallback?: boolean;
 }
 
+export type RoomReviewMode = "off" | "advisory" | "required";
+
+export interface RoomManifestPolicy {
+  reviewMode: RoomReviewMode;
+  allowSameHarnessReview: boolean;
+  allowOwnerConflictOverride: boolean;
+  requireSecondOwnerForConflictOverride: boolean;
+}
+
+export interface RoomManifestFeatures {
+  review: boolean;
+  knowledgeVersions: boolean;
+  dependencies: boolean;
+  writeScopes: boolean;
+  artifacts: boolean;
+  capabilityAuth: boolean;
+}
+
+export interface RoomManifestLimits {
+  maxKnowledgeChars: number;
+  maxKnowledgeBytes: number;
+  maxTaskPromptChars: number;
+  maxReviewPromptChars: number;
+  maxReviewPackageBytes: number;
+  maxBundleBytes: number;
+  maxArtifactParts: number;
+  maxRawBytes: number;
+  maxReportBytes: number;
+  maxLogBytes: number;
+  maxDiffBytes: number;
+  maxArtifactBytes: number;
+  maxReviewOutputChars: number;
+  maxSummaryChars: number;
+  maxLogChars: number;
+  maxAcceptanceCriteria: number;
+  maxRounds: number;
+  maxSubtaskCount: number;
+}
+
+/** Contract version for rooms that opt into the Harness space features (design v3.1). */
+export const ROOM_PROTOCOL_VERSION = 2 as const;
+
+export const ROOM_MANIFEST_LIMITS: RoomManifestLimits = {
+  maxKnowledgeChars: 512000,
+  maxKnowledgeBytes: 2097152,
+  maxTaskPromptChars: 512000,
+  maxReviewPromptChars: 120000,
+  maxReviewPackageBytes: 196608,
+  maxBundleBytes: 196608,
+  maxArtifactParts: 4,
+  maxRawBytes: 131072,
+  maxReportBytes: 65536,
+  maxLogBytes: 131072,
+  maxDiffBytes: 131072,
+  maxArtifactBytes: 262144,
+  maxReviewOutputChars: 24000,
+  maxSummaryChars: 8000,
+  maxLogChars: 20000,
+  maxAcceptanceCriteria: 20,
+  maxRounds: 2,
+  maxSubtaskCount: 32,
+};
+
+export const ROOM_MANIFEST_POLICY: RoomManifestPolicy = {
+  reviewMode: "off",
+  allowSameHarnessReview: false,
+  allowOwnerConflictOverride: false,
+  requireSecondOwnerForConflictOverride: true,
+};
+
+export const ROOM_MANIFEST_FEATURES: RoomManifestFeatures = {
+  review: false,
+  knowledgeVersions: false,
+  dependencies: false,
+  writeScopes: false,
+  artifacts: false,
+  capabilityAuth: false,
+};
+
+/**
+ * Room manifest stored at `~/.osnova-deck/shared/rooms/<roomId>/manifest.json`.
+ * Absent manifest means legacy schemaVersion 1 / reviewMode off.
+ */
+export interface RoomManifest {
+  schemaVersion: number;
+  protocolMin: number;
+  roomId: string;
+  version: number;
+  createdAt: number;
+  updatedAt: number;
+  policy: RoomManifestPolicy;
+  features: RoomManifestFeatures;
+  limits: RoomManifestLimits;
+}
+
+export interface RoomManifestPatch {
+  policy?: Partial<RoomManifestPolicy>;
+  features?: Partial<RoomManifestFeatures>;
+  limits?: Partial<RoomManifestLimits>;
+}
+
+export interface RoomPolicyView {
+  manifest: RoomManifest;
+  /** False when the manifest was read from a live room host; true when only a cached/legacy fallback is available. */
+  policyStale: boolean;
+  /** Whether manifest.json exists on the host / was ever cached. */
+  exists: boolean;
+  protocolMin: number;
+}
+
 export interface Room {
   id: string;
   name: string;
@@ -511,6 +621,11 @@ export interface Room {
   hostConsents?: Record<string, IsoDate>;
   team: RoomTeam;
   createdAt: IsoDate;
+  /** Last manifest snapshot received from the room host (relay-side policy cache). */
+  manifest?: RoomManifest;
+  /** SHA-256 of the canonical manifest response, when known. */
+  manifestHash?: string;
+  manifestSyncedAt?: IsoDate;
 }
 
 export interface RoomTeamView extends RoomTeam {}

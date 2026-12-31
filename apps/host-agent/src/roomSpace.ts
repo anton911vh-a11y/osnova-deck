@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { basename, join, resolve, sep } from "node:path";
-import type { AgentInfo, RoomEvent, RoomKnowledgeDocument, RoomKnowledgeEntry, RoomMessage } from "@osnova-deck/protocol";
+import {
+  ROOM_MANIFEST_FEATURES, ROOM_MANIFEST_LIMITS, ROOM_MANIFEST_POLICY, ROOM_PROTOCOL_VERSION,
+  type AgentInfo, type RoomEvent, type RoomKnowledgeDocument, type RoomKnowledgeEntry, type RoomManifest, type RoomManifestFeatures,
+  type RoomManifestLimits, type RoomManifestPolicy, type RoomMessage,
+} from "@osnova-deck/protocol";
 import { HostError, record, string, optionalString } from "./util.ts";
 
 const TTL_LOCK = 300_000;
@@ -9,6 +13,14 @@ const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const TASK_ID_PATTERN = /^rtask-\d{6}$/;
 const SAFE_NAME_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N}._ -]{0,127}$/u;
 const MAX_MESSAGE_TEXT = 16_000;
+
+/** Features this host implementation can actually enforce. Enable them only after the corresponding logic lands. */
+const SUPPORTED_MANIFEST_FEATURES: RoomManifestFeatures = {
+  review: false, knowledgeVersions: false, dependencies: false, writeScopes: false, artifacts: false, capabilityAuth: false,
+};
+const MANIFEST_POLICY_KEYS = new Set(["reviewMode", "allowSameHarnessReview", "allowOwnerConflictOverride", "requireSecondOwnerForConflictOverride"]);
+const MANIFEST_FEATURE_KEYS = new Set(Object.keys(ROOM_MANIFEST_FEATURES));
+const MANIFEST_LIMIT_KEYS = new Set(Object.keys(ROOM_MANIFEST_LIMITS));
 
 function extractTitleAndPreview(filename: string, content: string, explicitTitle?: string): { title: string; preview: string; bytes: number } {
   const bytes = Buffer.byteLength(content, "utf8");
@@ -644,6 +656,106 @@ export class RoomSpace {
     return events.slice(-limit).reverse();
   }
 
+  /** A legacy room without manifest.json behaves exactly like v0.0.45 (reviewMode=off, schemaVersion=1). */
+  private legacyManifest(): RoomManifest {
+    return {
+      schemaVersion: 1,
+      protocolMin: 1,
+      roomId: this.roomId,
+      version: 0,
+      createdAt: 0,
+      updatedAt: 0,
+      policy: { ...ROOM_MANIFEST_POLICY },
+      features: { ...ROOM_MANIFEST_FEATURES },
+      limits: { ...ROOM_MANIFEST_LIMITS },
+    };
+  }
+
+  async getManifest(): Promise<{ manifest: RoomManifest; exists: boolean }> {
+    const stored = await this.readJson<RoomManifest>(this.path("manifest.json"));
+    if (!stored || typeof stored !== "object" || typeof stored.version !== "number") {
+      return { manifest: this.legacyManifest(), exists: false };
+    }
+    return { manifest: stored, exists: true };
+  }
+
+  async setManifest(payload: Record<string, unknown>): Promise<{ manifest: RoomManifest }> {
+    return this.serialize(async () => {
+      await this.ensure();
+      const current = await this.getManifest();
+      const expectedVersion = payload.expectedVersion;
+      if (typeof expectedVersion !== "number" || !Number.isInteger(expectedVersion) || expectedVersion < 0) {
+        throw new HostError("bad-request", "expectedVersion is required");
+      }
+      if (expectedVersion !== current.manifest.version) {
+        throw new HostError("conflict", "manifest version conflict");
+      }
+      const rawPatch = record(payload.manifestPatch ?? payload.patch ?? {});
+      for (const key of Object.keys(rawPatch)) {
+        if (!["policy", "features", "limits"].includes(key)) throw new HostError("bad-request", `Unknown manifest section: ${key}`);
+      }
+      const next: RoomManifest = {
+        ...current.manifest,
+        policy: { ...current.manifest.policy },
+        features: { ...current.manifest.features },
+        limits: { ...current.manifest.limits },
+      };
+      if (rawPatch.policy !== undefined) {
+        const patch = record(rawPatch.policy);
+        for (const [key, value] of Object.entries(patch)) {
+          if (!MANIFEST_POLICY_KEYS.has(key)) throw new HostError("bad-request", `Unknown policy field: ${key}`);
+          if (key === "reviewMode") {
+            if (value !== "off" && value !== "advisory" && value !== "required") throw new HostError("bad-request", "Invalid reviewMode");
+            next.policy.reviewMode = value;
+          } else {
+            if (typeof value !== "boolean") throw new HostError("bad-request", `Invalid policy field: ${key}`);
+            (next.policy as unknown as Record<string, unknown>)[key] = value;
+          }
+        }
+      }
+      if (rawPatch.features !== undefined) {
+        const patch = record(rawPatch.features);
+        for (const [key, value] of Object.entries(patch)) {
+          if (!MANIFEST_FEATURE_KEYS.has(key)) throw new HostError("bad-request", `Unknown feature: ${key}`);
+          if (typeof value !== "boolean") throw new HostError("bad-request", `Invalid feature: ${key}`);
+          if (value && !SUPPORTED_MANIFEST_FEATURES[key as keyof RoomManifestFeatures]) {
+            throw new HostError("conflict", `Host does not support feature: ${key}`);
+          }
+          (next.features as unknown as Record<string, unknown>)[key] = value;
+        }
+      }
+      if (rawPatch.limits !== undefined) {
+        const patch = record(rawPatch.limits);
+        for (const [key, value] of Object.entries(patch)) {
+          if (!MANIFEST_LIMIT_KEYS.has(key)) throw new HostError("bad-request", `Unknown limit: ${key}`);
+          if (typeof value !== "number" || !Number.isInteger(value) || value < 1) throw new HostError("bad-request", `Invalid limit: ${key}`);
+          (next.limits as unknown as Record<string, unknown>)[key] = value;
+        }
+        if (next.limits.maxRounds < 1 || next.limits.maxRounds > 5) throw new HostError("bad-request", "maxRounds must be between 1 and 5");
+      }
+      if (next.policy.reviewMode !== "off" && !next.features.review) {
+        throw new HostError("conflict", "reviewMode requires the review feature");
+      }
+      if (!current.exists) {
+        next.schemaVersion = ROOM_PROTOCOL_VERSION;
+        next.protocolMin = ROOM_PROTOCOL_VERSION;
+        next.roomId = this.roomId;
+        next.createdAt = Date.now();
+      }
+      next.version = current.manifest.version + 1;
+      next.updatedAt = Date.now();
+      await this.writeJsonAtomic(this.path("manifest.json"), next);
+      const actorId = optionalString(payload.actorId, "actorId") ?? "system";
+      await this.appendEvent("policy.updated", actorId, undefined, {
+        version: next.version,
+        policy: next.policy,
+        features: next.features,
+        limits: next.limits,
+      });
+      return { manifest: next };
+    });
+  }
+
   async dispatch(cmd: string, payload: Record<string, unknown>): Promise<unknown> {
     const name = cmd.replace(/^rooms\./, "");
     switch (name) {
@@ -664,6 +776,8 @@ export class RoomSpace {
       case "team.set": return this.setTeam(payload.team as RoomTeam);
       case "agents.list": return this.listAgents();
       case "agents.sync": return this.syncCatalog(Array.isArray(payload.agents) ? payload.agents as Array<AgentInfo | Record<string, unknown>> : []);
+      case "manifest.get": return this.getManifest();
+      case "manifest.set": return this.setManifest(payload);
       default: throw new HostError("bad-request", `Unknown room command ${cmd}`);
     }
   }
