@@ -225,7 +225,8 @@ it("validates acceptance, dependsOn DAG and writeScope, and gates claims accordi
     title: "A", prompt: "Do A", acceptance: ["first", { id: "X-2", kind: "executable", text: "run it" }], writeScope: ["src/"],
   });
   const taskB = await space.createTask({ title: "B", prompt: "After A", dependsOn: [taskA.taskId] });
-  expect((await space.getTask({ taskId: taskA.taskId })).acceptance).toEqual([
+  const createdA = await space.getTask({ taskId: taskA.taskId });
+  expect(createdA?.acceptance).toEqual([
     { id: "AC-1", kind: "static", text: "first" },
     { id: "X-2", kind: "executable", text: "run it" },
   ]);
@@ -235,7 +236,7 @@ it("validates acceptance, dependsOn DAG and writeScope, and gates claims accordi
   expect(await space.claimTask({ taskId: taskB.taskId, agentId: "agent:h1:b" })).toMatchObject({ ok: false, reason: "dependencies" });
   expect(await space.claimTask({ taskId: taskA.taskId, agentId: "agent:h1:a" })).toMatchObject({ ok: true });
   const inProgressA = await space.getTask({ taskId: taskA.taskId });
-  expect(inProgressA.dispatchPromptSha256).toMatch(/^[a-f0-9]{64}$/);
+  expect(inProgressA?.dispatchPromptSha256).toMatch(/^[a-f0-9]{64}$/);
   await space.finishTask({ taskId: taskA.taskId, agentId: "agent:h1:a", outcome: "done" });
   expect(await space.claimTask({ taskId: taskB.taskId, agentId: "agent:h1:b" })).toMatchObject({ ok: true });
 
