@@ -1,6 +1,6 @@
 # Единое пространство Harness: дизайн общей папки знаний, задач и координации агентов
 
-Статус: дизайн v3.1 (исправлен по ревью v1–v3; уточнения §16 обязательны). Целевая версия — v0.0.46+.
+Статус: дизайн v4 (исправлен по ревью v1–v3; нормативные уточнения §16 закрывают 7 блокеров, 10 существенных и 7 мелких замечаний третьего ревью). Целевая версия — v0.0.46+.
 Основание: `apps/host-agent/src/roomSpace.ts` (и Rust-порт `rust/osnova-deck-host/src/room_space.rs`), `packages/relay/src/leader.ts`, `packages/relay/src/rooms.ts`, `packages/relay/src/server.ts`, `packages/protocol/src/index.ts`.
 
 > Ранний набросок `docs/shared-harness-space-review.md` (v0.0.40) использует глобальный корень `~/.osnova-deck/shared/` и прототипы, которых нет в текущей архитектуре. Актуальный корень — **`~/.osnova-deck/shared/rooms/<roomId>/`**. Дизайн эволюционирует уже реализованное комнатное пространство, а не создаёт параллельную систему.
@@ -78,8 +78,8 @@
 
 1. **Хост комнаты — единственный источник истины.** Relay хранит метаданные и историю уведомлений, но содержимое читает/меняет только командами хосту.
 2. **Файлы — контракт.** Markdown-знания + JSON/JSONL; `schemaVersion` в манифесте и записях. Форматы нормативны (§5).
-3. **Доверенный контекст, а не поля payload.** Relay подписывает каждую команду хосту (HMAC общим ключом пары host↔relay): `commandId`, `roomId`, аутентифицированные `userId`, `role`, `actor`, `consentEpoch`. Хост проверяет подпись, роль и consent локально. Хост не доверяет полям `agentId`, `reviewer`, `producedBy`, `source`, переданным внутри payload: они сверяются с подписанным контекстом и `run_receipt` (§6.3).
-4. **Подписанные квитанции исполнения.** Хост исполнителя подписывает ключом, зарегистрированным при pairing, `run_receipt` с `roomId`, `taskId`, `actorId`, `hostId`, `agentId`, `runId`, `purpose`, `promptSha256`, `resultSha256`, `reviewRound`/`resultVersion`, nonce. Room host проверяет подпись, одноразовость и соответствие lease/задаче; без этого `submit`/`reviews.create` невозможны.
+3. **Доверенный контекст, а не поля payload.** При pairing хост генерирует Ed25519-пару и передаёт relay `hostPublicKey` + proof-of-possession (подпись канонического transcript с кодом pairing); relay сохраняет ключ и в ответе pairing/approve отдаёт свой `relayPublicKey`/`relayKeyId` + сертификат хоста, подписанный relay. Хост пинит relay-ключ; далее relay подписывает каждую команду хосту Ed25519-envelope (`commandId`, `roomId`, `actor`, `issuedAt/expiresAt`, `consentEpoch`, `nonce`, `relayKeyId`, `signature`) — HMAC-секрет больше не требуется для нового протокола. Хост проверяет подпись pinned relay-ключом (ротация — новым ключом, подписанным старым, overlap ≥24 ч), роль, TTL/nonce и consent локально. Хост не доверяет полям `agentId`, `reviewer`, `producedBy`, `source` в payload: они сверяются с подписанным контекстом, `executionGrant` и `run_receipt` (§6.3).
+4. **Подписанные квитанции исполнения.** Хост исполнителя подписывает зарегистрированным при pairing Ed25519-ключом start- и finish-`run_receipt` (с `roomId`, `taskId`, `actorId`, `hostId`, `agentId`, `executionGrantId`/`assignmentId`, `promptSha256`, `startReceiptId`, `resultSha256`, `outputSha256`, nonce, `keyId`). Room host сохраняет start-receipt до запуска и проверяет оба receipt, одноразовость и соответствие grant/lease/assignment; без этого `submit`/`reviews.create`/`artifacts.store` невозможны (§6.3, §6.5).
 5. **Атомарность и транзакции.** Все мутации комнаты выполняются под per-room mutex/очередью. Многофайловые операции идут через WAL `meta/tx.json`: `fsync` временных файлов/каталога, `rename`, append событий, фиксация `opId`/`seq`, затем очистка WAL. Восстановление повторяет незавершённую транзакцию идемпотентно.
 6. **Явные состояния, идемпотентность, CAS.** Каждая мутация — валидируемая команда с `expectedVersion` и `opId`; повтор `opId` возвращает сохранённый результат. Переходы — только по таблице §7.2.
 7. **Разделение ролей.** Автор не может быть ревьюером; независимость вычисляет хост по provenance/каталогу, а не ревьюер и не лидер. Лидер координирует, но не подменяет проверку; человек — последний арбитр с аудитом конфликта интересов (§9.2).
@@ -127,6 +127,8 @@
     receipts.jsonl                      # использованные run_receipt/nonce (одноразовость)
     assignments.jsonl                   # аудит/индекс assignments
     command_nonces.jsonl                # дедупликация nonce auth-envelope
+    approvals.jsonl                     # одноразовые second-owner approvals
+    policy-history.jsonl                # история manifestVersion/policyVersion и акторов
   events/
     events.jsonl                        # append-only журнал
   messages/
@@ -151,9 +153,10 @@
   "schemaVersion": 2,
   "protocolMin": 2,
   "roomId": "room_abc",
-  "version": 1,
-  "createdAt": 1760000000000,
+  "manifestVersion": 1,
+  "policyVersion": 1,
   "updatedAt": 1760000000000,
+  "updatedBy": null,
   "policy": {
     "reviewMode": "required",
     "allowSameHarnessReview": false,
@@ -191,13 +194,13 @@
 }
 ```
 
-- `schemaVersion`/`protocolMin` — версия контракта комнаты; клиент/агент ниже `protocolMin` получает `409 upgrade-required` на новые мутации. `version` — целочисленная версия манифеста для CAS (`expectedVersion`); 0 у legacy-комнаты без `manifest.json`.
-- `manifest.json` создаёт хост комнаты лениво при первом использовании комнаты (create/bind) с дефолтами из `protocolMin`/запроса; `rooms.manifest.get/set` (и `PATCH /v1/rooms/{id}/policy`) меняет `policy`/`features`/`limits` только owner/admin с `expectedVersion`, `opId`, auth-envelope и событием `policy.updated`. `schemaVersion`/`protocolMin` понижать нельзя; включать `review`/`knowledgeVersions`/`capabilityAuth` можно только если у хоста есть соответствующие возможности (Node/Rust parity), иначе `409`.
-- Relay хранит `lastKnownManifestHash`/`lastKnownPolicy` в `store.rooms` (обновляется событиями/ответами хоста). При офлайн-хосте `GET /v1/rooms/{id}` отдаёт кэш с `policyStale:true`; если кэша нет — консервативный fallback `reviewMode:"off"`, `protocolMin` из protocol клиента, запись запрещена до синка.
-- `policy.reviewMode`: `off` — legacy (по умолчанию существующие комнаты без манифеста); `advisory` — ревью-запись создаётся как предупреждение, но не блокирует `done`; `required` — по умолчанию для новых комнат protocol ≥ 2, `done` только после `approved` или human-review/audited exemption.
-- `policy.allowSameHarnessReview` по умолчанию `false`; `policy.allowOwnerConflictOverride` по умолчанию `false`, при включении `requireSecondOwnerForConflictOverride=true` требует подтверждения второго owner/admin (см. §9.2).
-- `limits` считаются в **байтах UTF-8** для всех `*Bytes`-полей и в символах для `*Chars`. Дефолты не сужают текущие ограничения: `maxKnowledgeChars=512000` (как `server.ts`), `maxKnowledgeBytes=2097152` (512 000 4-байтовых символов), `maxTaskPromptChars=512000` (в `roomSpace` лимита не было). `maxRawBytes=131072` покрывает `maxReviewOutputChars=24000` (до 96 000 байт), `maxLogBytes` покрывает `maxLogChars=20000`; `maxArtifactBytes=262144` ≥ `maxBundleBytes`. Меньшие значения — только явным решением для новых комнат.
-- `roomSpace` без `manifest.json` трактуется как `schemaVersion:1`, `reviewMode:"off"`, `knowledgeVersions:false`; `tasks` без новых полей читаются с дефолтами (`schemaVersion:1`).
+- `schemaVersion`/`protocolMin` — версия контракта комнаты; клиент/агент ниже `protocolMin` получает `409 upgrade-required` на новые мутации. `manifestVersion` — целочисленная версия для CAS (`expectedVersion` в `rooms.manifest.set`/`PATCH /policy`; 0 у legacy без `manifest.json`); `policyVersion` растёт вместе с ней и фиксируется в `policy-history.jsonl` (`updatedBy`, `scope`, `approvalId?`). Каждое `manifest.set` пишет `policy.updated` и запись аудита с `userId`/`sessionId`, `prevManifestVersion`/`newManifestVersion`.
+- `manifest.json` создаёт хост комнаты лениво при первом использовании комнаты; `rooms.manifest.get/set`/`PATCH /policy` — только owner/admin с `expectedVersion`, `opId`, auth-envelope и событием `policy.updated`; `schemaVersion`/`protocolMin` понижать нельзя; включать `review`/`knowledgeVersions`/`capabilityAuth` только при parity возможностях хоста, иначе `409`. Изменения `allowSameHarnessReview`/`allowOwnerConflictOverride` требуют `approvalId` от второго owner/admin (см. §8.2/§9.2); один пользователь не может включить политику и использовать её в одном запросе.
+- Relay хранит `lastKnownManifestVersion`/`lastKnownPolicy`/`lastKnownManifestHash` в `store.rooms`; офлайн-`GET /v1/rooms/{id}` отдаёт кэш `policyStale:true`, без кэша — консервативный `reviewMode:"off"`, запись запрещена до синка.
+- `policy.reviewMode`: `off` — legacy; `advisory` — new-protocol `submit` создаёт advisory-assignment и переводит в `in_review`, любой вердикт/таймаут/отсутствие ревьюера переводит в `done` с `advisoryWarning` и сохранённым ревью (не блокирует); legacy `finish` — `done`+warning без ревью; `required` — `done` только после `approved`/human/audited exemption.
+- `policy.allowSameHarnessReview` по умолчанию `false`; `policy.allowOwnerConflictOverride` по умолчанию `false`; оба меняются только с second-owner `approvalId` и аудитом.
+- `limits` в UTF-8 байтах (`*Bytes`) / символах (`*Chars`), дефолты не сужают текущие: `maxKnowledgeChars=512000`, `maxKnowledgeBytes=2097152`, `maxTaskPromptChars=512000`, `maxRawBytes=131072` (покрывает `maxReviewOutputChars=24000`×4), `maxLogBytes=131072` (покрывает `maxLogChars=20000`×4), `maxArtifactBytes=262144`. `maxReviewPackageBytes=196608` — **общий** потолок всех частей bundle+метаданных; `maxBundleBytes=196608` — лимит одной части; `parts ≤ maxArtifactParts=4`, при превышении общего потолка → `blocked(review_package_too_large)`. Меньшие значения — только явно для новых комнат.
+- `roomSpace` без `manifest.json` — `schemaVersion:1`, `reviewMode:"off"`, `knowledgeVersions:false`; задачи без новых полей читаются с дефолтами (`schemaVersion:1`).
 
 ### 5.2. `agents/registry.json` и `agents/access.json`
 
@@ -245,7 +248,9 @@
 - `lastSeenAt` обновляет host-agent при `rooms.agents.sync`/heartbeat, не чаще одного раза в 60 с; room host сохраняет значение в `registry.json`.
 - `workspaceAccess` (`readwrite` | `readonly` | `none`) и `canRunTests` вычисляются из `workspaceBinding` хоста для `roomId`: локальный путь, доступ, возможность запускать проверки, опционально `gitCommit`. Без binding — `none/false`.
 - `agents/access.json` — последний подписанный relay снимок ролей/consent: `{roomId, consentEpoch, snapshotHash, releaseKeyId, updatedAt, hosts:{hostId:{ownerId, consented, revokedAt}}, roles:{userId:role}}`. `consentEpoch` — **монотонный per-room счётчик**, который инкрементирует relay при любом изменении состава/consent/ролей комнаты; хост хранит максимальный увиденный epoch и отклоняет мутации при отсутствующем/более старом снимке (`409 consent-stale`, fail-closed) до `rooms.access.sync`. Офлайн-хост после возврата получает актуальный снимок первым сообщением; чтения без записи доступны, запись — нет. Основной хост комнаты нельзя отключить через `disableHost` (как сейчас); закрытие/удаление комнаты или удаление хоста relay отправляет `rooms.room.close`, который отменяет все lease/задачи/ревью и помечает комнату закрытой. На `rooms.access.revoke` для любого другого хоста хост комнаты отменяет его активные lease/задачи/ревью.
-- `agents/keys.json` — подписанный relay снимок публичных ключей хостов: `{generatedAt, keys:[{hostId, keyId, algorithm:"ed25519", publicKey, validFrom, validUntil, status:"active"|"retired"|"revoked"}]}`. Обновляется `rooms.keys.sync` при pairing/добавлении хоста в комнату, ротации (overlap ≥ 24 ч) и отзыве. Хост комнаты проверяет подпись снимка, хранит ключи, отклоняет `run_receipt` с неизвестным/отозванным `keyId` (fail-closed) и проверяет старые receipt по `keyId`/`validFrom..validUntil` на момент `issuedAt`. Ключи хоста исполнителя генерируются при pairing; приватный ключ — `0600` в `~/.osnova-deck`.
+- `agents/keys.json` — подписанный relay снимок публичных ключей хостов: `{generatedAt, relayKeyId, keys:[{hostId, keyId, algorithm:"ed25519", publicKey, validFrom, validUntil, status:"active"|"retired"|"revoked"}]}`, подписан pinned relay-ключом. Обновляется `rooms.keys.sync`; хост комнаты проверяет подпись снимка, хранит ключи, отклоняет неизвестный/отозванный `keyId` (`403`) и проверяет старые receipt по `keyId`/`validFrom..validUntil` на момент `issuedAt`.
+- **Bootstrap ключей relay↔host:** при pairing хост генерирует Ed25519-пару (приватный ключ `0600` в `~/.osnova-deck`) и в `PairingClaimRequest` передаёт `hostPublicKey`, `keyId`, `proof = Ed25519.Sign(JCS{codeHash, hostPublicKey, nonce, hostName, platform})`. Relay проверяет proof, сохраняет `hosts[].publicKey/keyId`, а в ответе approve/claim отдаёт `relayPublicKey`, `relayKeyId`, `hostCertificate = Sign_relay(JCS{hostId, hostPublicKey, keyId, relayKeyId, issuedAt})`. Host пинит relay-ключ и сертификат; последующие hello/туннель подписываются ключом хоста (`hello.signature`, `nonce`, `timestamp`), relay проверяет по сохранённому `hostPublicKey`; relay→host envelope подписывается relay-ключом (`relayKeyId`). Ротация relay-ключа — новый ключ, подписанный старым, overlap ≥24 ч; ротация host-ключа — новый `keyId` с proof и overlap ≥24 ч; старые ключи `retired` valids для уже выданных receipts до `validUntil`, `revoked` → новые receipt `403`. Legacy hostToken/MAC разрешён только до `features.capabilityAuth`/обновления хоста (см. §11).
+- **Публикация `workspaceBinding` на relay:** host-agent отправляет подписанный `bindings.sync` в relay (через hello/HTTP `POST /v1/hosts/me/bindings`): `{roomId, access:"readwrite"|"readonly", canRunTests, gitCommit, dirtyDigest, bindingFingerprint}` — **без локального пути** (путь остаётся только на хосте). Relay хранит `hosts[].bindings` и передаёт подписанный снимок хосту комнаты командой `rooms.bindings.sync`; room host включает `workspaceAccess/canRunTests/bindingFingerprint` в `registry/team` и проверяет при `claim`/`reviews.claim`. Leader получает binding-факты из relay только после синка; устаревший/неизвестный binding → `no_workspace`.
 
 ### 5.3. Задача `tasks/<taskId>.json`
 
@@ -276,7 +281,7 @@
   "assignee": "agent:h_work:codex",
   "assigneeName": "Codex @ work",
   "model": "gpt-6.2-sol",
-  "dispatchPromptSha256": "…",
+  "promptTemplateSha256": "…",
   "attempts": 1,
   "maxAttempts": 3,
   "startedAt": 1760000000100,
@@ -298,8 +303,22 @@
     "maxRounds": 2,
     "reassignedCount": 0,
     "assignmentId": "rasg-…",
+    "reviewLease": {
+      "leaseId": "rlease-…",
+      "assignmentId": "rasg-…",
+      "holder": "agent:h_lead:claude",
+      "handlerHostId": "h_lead",
+      "ttlMs": 600000,
+      "expiresAt": 1760000600500,
+      "heartbeatBy": "relay",
+      "status": "active"
+    },
     "bundleRef": "artifacts/rtask-000042/review-v1.bundle.json",
+    "bundleParts": ["artifacts/rtask-000042/review-v1.bundle.json"],
     "bundleSha256": "…",
+    "artifactChecksums": { "knowledge/rtask-000042.md": "…" },
+    "taskVersion": 4,
+    "resultVersion": 1,
     "latestReviewId": null,
     "requestedAt": 1760000000500,
     "dueAt": 1760000600500
@@ -319,7 +338,10 @@
     "attempt": 1,
     "ttlMs": 300000,
     "expiresAt": 1760000300100,
-    "heartbeatBy": "relay"
+    "heartbeatBy": "relay",
+    "grantId": "grant-…",
+    "promptSha256": "…",
+    "startReceiptId": null
   },
   "relayTaskId": "rel-task-…"
 }
@@ -330,14 +352,17 @@
 - `status` ∈ `open | in_progress | in_review | changes_requested | blocked | done | error | cancelled`. Статуса `awaiting_human` нет: ожидание человека — это `blocked` + `blockedReason: "awaiting_human_review"` и `review.state: "awaiting_human"`.
 - `blockedReason` ∈ `null | "no_reviewer" | "awaiting_human_review" | "reviewer_unavailable" | "rounds_exhausted" | "attempts_exhausted" | "review_package_too_large" | "no_workspace" | "manual" | "security" | "retryable_error"`.
 - `acceptance` в хранилище — массив объектов `{id, kind, text}`, `kind ∈ "static" | "executable"` (по умолчанию `static`); строки нормализуются в `{id:"AC-N", kind:"static", text}`, id уникальны, ≤ `maxAcceptanceCriteria`. Если критериев нет, лидер формирует их из `prompt` (`acceptanceSource:"leader"`) до запуска ревью.
-- `dispatchPromptSha256` — SHA-256 точного текста prompt (UTF-8), который лидер передал в `task.create`/получил агент; записывается хостом при `tasks.claim`/`tasks.create` и становится immutable после claim; receipt обязан совпадать.
+- `promptTemplateSha256` — SHA-256 immutable шаблона `task.prompt`; `lease.promptSha256` — SHA-256 **фактического** effective prompt, который хост строит детерминированно при каждом `claim`: `effectivePrompt = prompt + (если rework: canonical REWORK_BLOCK с reviewId, findings, criteria из последнего ревью)`. Для initial/review/rework prompt не может менять лидер; host записывает `lease.promptSha256`, start/finish receipt обязаны совпадать. `dispatchPromptSha256` — deprecated alias `lease.promptSha256` первого claim (legacy v1). При `changes_requested` findings всегда попадают в следующий prompt через хост-шаблон, а не через свободный текст лидера.
+- `review.reassignedCount` сбрасывается в 0 при создании assignment нового `round`/`resultVersion`; в одном раунде допускается ≤1 reassign; лимит проверяется хостом под mutex.
+- `review.artifactChecksums`, `review.taskVersion`, `review.resultVersion`, `review.bundleParts`, `review.reviewLease` — обязательные поля задания/assignment (не только отдельного review JSON); ревью/assignment без них отклоняются.
+- `reviewLease` (схема): `{leaseId, assignmentId, taskId, holder, handlerHostId, ttlMs:300000..1800000, expiresAt, heartbeatBy:"relay"|"agent", status:"active"|"expired"|"released"}`; хранится в `review.reviewLease`, `assignments/<taskId>/<assignmentId>.json` и `locks/review-<taskId>.lock/info`; `rooms.reviews.claim/heartbeat/release` и host-side sweeper работают только с ним.
 - `review.round` — число **созданных review-assignment** (раундов ревью) по задаче; до первого assignment = `0`. Увеличивается хостом под mutex в `rooms.reviews.claim`/human-review start, **не** при `submit`, не при инфраструктурном reassign и не при `changes_requested`. `maxRounds` (1..5, дефолт 2) ограничивает число раундов; при `round=1` первый `changes_requested` (`1 < 2`) возвращает на доработку; после реwork новый assignment на новом resultVersion даёт `round=2`; `changes_requested` при `round>=maxRounds` → `blocked(rounds_exhausted)`. `review.reassignedCount` (макс. 1) считает переназначения ревьюера в том же раунде при таймауте/офлайне/consent; они не расходуют раунд. В `advisory` раунд инкрементируется только при фактическом создании advisory-ревью и не гейтит `done`.
 - `attempts` — число успешных `tasks.claim` (включая rework/повторный захват); `maxAttempts` ограничивает их; при `attempts >= maxAttempts` новый claim запрещён (`blockedReason:"attempts_exhausted"`/`error`). Повторный `claim` тем же держателем активного lease — не новая попытка: возвращает `{ok:false, reason:"locked", holder:true}` без `attempts++`; продление — только `heartbeat`.
 - `review.state` ∈ `none | pending | awaiting_human | changes_requested | approved | blocked`.
 - `lease`: `kind` ∈ `execution | orchestration`; `holder` — канонический actor id (для orchestration — лидер); `ttlMs` 30000..1800000; `heartbeatBy` ∈ `relay | agent`. Для исполнения по умолчанию lease продлевает relay-watchdog (`heartbeatBy:"relay"`) по статусу relay-задачи; локальный agent API опционален. Review lease хранится в `locks/review-<taskId>.lock` и в assignment.
-- `writeScope`: отсутствие поля = вся рабочая директория, но **задачи без явного scope не считаются пересекающимися друг с другом** (см. §7.6); `[]` = read-only; `["**"]` = явный весь workspace и пересекается со всеми явными scope. Поле носит координационный/advisory характер (§6.2).
+- `writeScope`: отсутствие поля = вся рабочая директория, и отсутствие scope **не пересекается** с другим отсутствием scope (см. §7.6); `[]` = read-only; `["**"]` = явный весь workspace и пересекается со **всеми** задачами, включая задачи без явного scope (обе могут писать в весь workspace). Поле носит координационный/advisory характер (§6.2).
 - `workspaceMode` ∈ `room_host | bound | snapshot`; `room_host` — только хост комнаты; `bound` — хост с `workspaceBinding`; `snapshot` — только статическое ревью без запуска проверок. Общий `projectPath` на разных машинах не предполагается.
-- `version` монотонно растёт; мутации передают `expectedVersion` (CAS). `opId` обязателен для всех мутирующих команд, включая `access.sync/revoke`, `keys.sync`, `manifest.set`, `admin.repair` (для read — не требуется); хранится в `meta/ops.jsonl`.
+- `version` монотонно растёт; мутации передают `expectedVersion` (CAS). `opId` обязателен для всех state-changing команд, включая `access.sync/revoke`, `keys.sync`, `bindings.sync`, `manifest.set`, `approvals.*`, `admin.repair`; **исключения** — идемпотентные `tasks.heartbeat`/`reviews.heartbeat`/`tasks.sweep`/`reviews.list` (opId не требуется, повтор безопасен); хранится в `meta/ops.jsonl`. Legacy-комнаты (`schemaVersion<2` или protocol<2) сохраняют прежнюю семантику claim/finish (attempts++ на повторном claim, `finish` сразу `done`); новые правила действуют только для protocol≥2 и `features.capabilityAuth=true`.
 
 ### 5.4. Результат `tasks/<taskId>.result.json`
 
@@ -392,7 +417,8 @@
 }
 ```
 
-- `origin` ∈ `agent | orchestration` (сводка лидера — `orchestration`). `producedBy` и `authors` — канонические actor id; `authors` — декларация исполняющего хоста, включает всех, кто менял артефакты. `authors` и правки файлов репозитория вне `_history` **не доказываются** системой (ограничение модели доверия); проверяются lease, `run_receipt`, `dispatchPromptSha256` и хеши. `runReceiptId` записывается хостом; в `resultSha256`/`resultCore` это поле **исключается** (см. §6.3), поэтому цикл подписи отсутствует.
+- `origin` ∈ `agent | orchestration` (сводка лидера — `orchestration`). `producedBy` и `authors` — канонические actor id; `authors` — декларация исполняющего хоста. `authors` и правки файлов репозитория вне `_history` не доказываются системой; проверяются lease, `executionGrant`, start/finish `run_receipt`, `lease.promptSha256` и хеши. `runReceiptId` записывается хостом и **исключается** из `resultCore`/`resultSha256` (см. §6.3). `resultCore` = JCS-канонический объект полей `result` без `runReceiptId` (включая `artifacts`, `changes`, `checks`, `workspaceFingerprint`, `environment`, `reproducibility`, `openQuestions`); хеш считается по `resultCore` до записи файла.
+- **Усечение и хеши:** усечение вывода/логов до `maxLogBytes`/`maxRawBytes`/`maxLogChars`/`maxReviewOutputChars` выполняет **хост исполнителя/ревьюера до подписания finish-receipt**; `resultCore`/`outputSha256`/`rawOutputSha256` считаются по точным сохраняемым (уже усечённым) байтам, а `truncated:true`/`originalBytes` входят в подписанный `resultCore`. Relay/room host **не усекают** подписанный контент: `artifacts.store` отклоняет превышение лимита `413` без частичной записи/автоусечения; хеш несовпадения → `422`. Невалидный из-за усечения JSON ревьюера → одна повторная попытка, затем `blocked`.
 - `changes.mode` ∈ `diff | commit | none`; `files[]` — канонические относительные пути в пределах workspace; `fileContents[]` — содержимое изменённых файлов в лимитах (`maxDiffBytes`/`maxArtifactBytes`). Для `mode:"commit"`: `{mode:"commit", repo, commit, parent, range, files[], diff}` (diff обязателен или сохранён в `artifacts/`). Если diff/файлы не помещаются, они сохраняются в артефактах и bundle ссылается на них; `truncated:true` обязывает ревьюера вернуть `blocked`/`unclear` для зависящих критериев.
 - `workspaceFingerprint` — `git:<commit>` + `dirty:<sha256>` (или хеш дерева) на момент исполнения; `environment`/`reproducibility` фиксируют toolchain/lockfile/команды; при их отсутствии ревьюер не может ставить `approved` для зависящих от окружения исполняемых критериев (`unclear`/`blocked`).
 - `checks[].status` ∈ `passed | failed | not_run | error`; `outputRef` указывает только на существующий артефакт `artifacts/<taskId>/...` с `outputSha256`, `truncated` и `originalBytes` (никаких `tasks/...log`). Усечённый лог обязателен к учёту ревьюером: зависящий критерий — `unclear`/`blocked`, не `pass`. `rooms.artifacts.store` принимает `kind ∈ log|report|raw|bundle|bundle-part` и проверяет соответствующий лимит; при превышении `maxLogChars`/`maxLogBytes` лог усекается с `truncated:true|originalBytes`.
@@ -528,7 +554,7 @@
 
 Проверки:
 
-- **Relay→host auth-envelope**: `{commandId, roomId, actor:{kind,id,userId,role,scopes}, issuedAt, expiresAt, nonce, consentEpoch, mac}`; `mac = HMAC(perHostPairingSecret, JCS(envelopePayload))` (JCS — RFC 8785 или эквивалентная детерминированная канонизация UTF-8). TTL envelope ≤ 60 с, допустимый clock skew ±5 с. Хост проверяет MAC, `issuedAt/expiresAt`, actor/роль/scopes, `consentEpoch` и `nonce` (журнал `meta/command_nonces.jsonl`, retention ≥ 24 ч) до выполнения; просроченный/повторный envelope → `409/403`. Для внутренних команд лидера используется `svc:leader` со scope `orchestrate` (не может подменять `actorId` исполнителя/ревьюера); мутирующие команды требуют `opId`.
+- **Relay→host envelope (v4: Ed25519 по §16.1; HMAC/MAC — только legacy до features.capabilityAuth)**: `{commandId, roomId, actor:{kind,id,userId,role,scopes}, issuedAt, expiresAt, nonce, consentEpoch, relayKeyId?, signature}`; подпись — Ed25519 relay-ключом по JCS (RFC 8785), прежний `mac=HMAC(perHostPairingSecret,...)` оставлен для legacy-миграции. TTL envelope ≤ 60 с, допустимый clock skew ±5 с. Хост проверяет MAC, `issuedAt/expiresAt`, actor/роль/scopes, `consentEpoch` и `nonce` (журнал `meta/command_nonces.jsonl`, retention ≥ 24 ч) до выполнения; просроченный/повторный envelope → `409/403`. Для внутренних команд лидера используется `svc:leader` со scope `orchestrate` (не может подменять `actorId` исполнителя/ревьюера); мутирующие команды требуют `opId`.
 - **Host-проверка consent**: `rooms.access.sync` обновляет `agents/access.json` (epoch не уменьшается, отсутствующий/устаревший снимок → fail-closed для мутаций `409 consent-stale`); `rooms.access.revoke` отменяет consent хоста, освобождает его активные lease/задачи/ревью (`open`/`blocked`, `consent.revoked`), последующие `claim`/`submit` → `403`. `rooms.room.close` (закрытие/удаление комнаты или удаление основного хоста) отменяет все lease и помечает комнату закрытой. `rooms.keys.sync` обновляет `agents/keys.json`; неизвестный/отозванный ключ → `403`.
 
 ### 6.2. Обязательные инварианты
@@ -1017,7 +1043,7 @@ score = 100 (навык review)
 
 ```text
 Ты — независимый ревьюер дизайна единого пространства Harness (OSnova-deck).
-Файл для проверки: docs/shared-harness-space-design.md (дизайн v3).
+Файл для проверки: docs/shared-harness-space-design.md (дизайн v4, §16 имеет приоритет над более ранними формулировками).
 Опорный код: apps/host-agent/src/roomSpace.ts, rust/osnova-deck-host/src/room_space.rs,
 packages/relay/src/leader.ts, packages/relay/src/rooms.ts, packages/relay/src/server.ts,
 packages/protocol/src/index.ts.
@@ -1056,12 +1082,83 @@ approved | changes_requested | blocked (если не хватает данны�
 
 ---
 
-*Документ описывает целевую модель; реализация — отдельные изменения в host-agent (Node/Rust), relay, protocol и клиентах с тестами из §12.*
+## 16. Нормативные уточнения v4 (закрытие блокеров и существенных замечаний третьего ревью)
+
+Раздел имеет приоритет над прежними формулировками при любом расхождении.
+
+### 16.1. Криптографический bootstrap ключей relay↔host
+
+- **Pairing:** host создаёт Ed25519 keypair (`0600`). `PairingClaimRequest` содержит `hostId?`, `keyId`, `hostPublicKey` и `proof = Ed25519.Sign(JCS{codeHash, hostPublicKey, keyId, nonce, hostName, platform})`. Relay проверяет proof, сохраняет `hosts[].publicKey/keyId`, а в approve/claim-ответе возвращает `relayPublicKey`, `relayKeyId` и `hostCertificate = Sign_relay(JCS{hostId, keyId, hostPublicKey, relayKeyId, issuedAt, expiresAt})`. Host пинит relay-ключ и сертификат в `~/.osnova-deck/relay-pin.json` (`0600`).
+- **Подпись команд:** relay→host envelope подписывается Ed25519-ключом relay (`relayKeyId`, `signature`) и содержит `{commandId, roomId, actor:{kind,id,userId,role,scopes}, issuedAt, expiresAt, nonce, consentEpoch, payloadSha256}`. Host проверяет подпись pinned ключом (или ротированным ключом, подписанным предыдущим), TTL ≤60с, nonce-journal, consentEpoch. HMAC больше не является доверенным путём; старый `hostTokenHash`/MAC допускается только пока `features.capabilityAuth=false` (legacy migration).
+- **Hello/туннель:** `HelloFrame` подписывается ключом хоста: `keyId`, `timestamp`, `nonce`, `signature = Sign_host(JCS{hostId, keyId, nonce, timestamp, hostInfo})`; relay проверяет по сохранённому `publicKey`. `agents/keys.json` подписывается pinned relay-ключом; `rooms.keys.sync` доставляет его хосту комнаты.
+- **Ротация/отзыв:** новый relay-ключ подписан старым ключом (overlap ≥24ч), host принимает его с проверкой цепочки; новый host-ключ — новый proof + `hostCertificate`, overlap ≥24ч; `revoked` ключ → новые receipts/envelopes `403`, старые действительны по `validFrom..validUntil` на момент `issuedAt`. Ключи и nonce retention — как в §5.7; host без pinned relay-ключа не принимает мутации (кроме pairing/claim).
+
+### 16.2. Execution grant, start/finish receipts и права удалённого исполнителя
+
+- **Claim/grant:** `rooms.tasks.claim` вызывает relay `svc:leader` с `onBehalfOf: "agent:<hostId>:<agentId>"` (actor не из payload); room host проверяет команду/consent/binding/зависимости/scope, создаёт lease и подписывает своим ключом `executionGrant = {grantId, roomId, taskId, leaseId, actorId, hostId, agentId, promptSha256, expiresAt, nonce}`. Grant возвращается relay и передаётся executor host при `task.create`.
+- **Start:** executor host проверяет grant публичным ключом room host (из `agents/keys.json`), создаёт локальный run и **до запуска агента** подписывает start-receipt (`phase:"start", grantId, leaseId, actorId, promptSha256, nonce, issuedAt, expiresAt, keyId`). Relay вызывает `rooms.tasks.start` с start-receipt; room host проверяет подпись/grant/lease/promptSha, сохраняет `startReceiptId` в lease и `meta/receipts.jsonl`. Без сохранённого start-receipt finish отклоняется.
+- **Finish/submit/artifacts:** executor host по завершении подписывает finish-receipt (`startReceiptId`, `resultSha256` по `resultCore`, `artifactChecksums`, `outputSha256`, `rawOutputSha256`, `keyId`, `issuedAt`, `expiresAt`, `nonce`). Relay транспортирует его в `rooms.tasks.submit`/`rooms.reviews.create`; room host проверяет start+finish, подпись, lease/grant/assignment, хеши и **сам выводит actorId из receipt** (не из payload). `artifacts.store` для `raw`/`log` разрешён только при совпадении sha с подписанным `outputSha256`/`artifactChecksums` и активным receipt; запись `bundle`/`bundle-part` внешним командам запрещена (`403`) — bundle строит только room host. Прямой вызов агентом через relay/host-agent использует те же grant/receipt-проверки. `svc:leader` не может менять `actorId`, `producedBy`, `reviewer`, bundle-параметры.
+- **Review:** `rooms.reviews.claim` создаёт assignment и `reviewGrant` (аналогично executionGrant, с `assignmentId`/`bundleSha256`/`promptSha256`); reviewer host подписывает start/finish receipt (`purpose:"review"`), relay вызывает `rooms.reviews.start`, затем `rooms.reviews.create`. Без start зафиксированного в room host finish не принимается.
+
+### 16.3. Привязка review JSON и verdict к подписанному receipt
+
+- `reviewCore` — JCS-канонический объект семантических полей вердикта: `{taskId, reviewer, reviewerKind, assignmentId, taskVersion, resultVersion, artifactChecksums, bundleSha256, verdict, summary, criteria, findings, checks, rawOutputSha256, reason, conflictOfInterest}`. Host-added поля (`id`, `createdAt`, `runReceiptId`, `independence`, `rawOutputRef`, `reviewerHostId`) в `reviewCore` не входят.
+- Reviewer finish-receipt обязан иметь `resultSha256 = SHA256(JCS(reviewCore))`, `outputSha256 = rawOutputSha256 = SHA256(точных байтов сохранённого raw-вывода)`, `assignmentId`, `bundleSha256`, `actorId=reviewer`. Room host при `reviews.create` пересчитывает `reviewCore` из принятых полей (отклоняя лишние/неизвестные поля `422`), сверяет `resultSha256`/`rawOutputSha256`/`sha256(rawOutputRef)`/assignment; лидер не может изменить verdict/criteria/findings/raw после подписания. Для `human` вместо receipt проверяются роль owner/admin, версии и `approvalId` при конфликте.
+- Для task `resultCore`/`resultSha256` — аналогично §5.4/16.2; `artifacts`/`changes`/`checks` входят в `resultCore`, их sha сверяются с finish-receipt `artifactChecksums`; `runReceiptId` добавляется после подписи и не хешируется.
+
+### 16.4. Аутентификация второго owner и аудит policy
+
+- Команды `rooms.approvals.request` (owner/admin A предлагает `{scope:"policy"|"override"|"resolve", roomId, taskId?, targetManifestVersion?, payloadHash, expiresAt}`), `rooms.approvals.grant` (owner/admin B с **другим `userId`** из подписанного envelope подтверждает `{requestId}`), `rooms.approvals.get`. Host хранит `meta/approvals.jsonl`: `{approvalId, requestId, requesterId, approverId, scope, payloadHash, expiresAt(≤10 мин), usedAt, status}`. Одноразовость и несовпадение `approverId != requesterId` проверяются под mutex.
+- `rooms.manifest.set`/`PATCH /policy` для `allowSameHarnessReview`/`allowOwnerConflictOverride` и `tasks.resolve(done)`/`reviews.create(human override)` передают `approvalId`, а не свободную строку `secondOwnerConfirm`; без валидного approval → `403`. `manifestVersion`/`policyVersion` инкрементируются, `policy-history.jsonl` хранит `{manifestVersion, policyVersion, actorId, sessionId, prev, next, approvalId, at}`. `selfPolicyConflict` хост вычисляет по истории policy: если policy-флаг включён тем же пользователем, который является автором/инициатором, запрос без `approvalId` отклоняется.
+
+### 16.5. workspaceBinding, fingerprint и executable-проверки
+
+- Host-agent публикует binding-сводку в relay подписанным `bindings.sync`/`POST /v1/hosts/me/bindings`: `{roomId, access, canRunTests, gitCommit, dirtyDigest, bindingFingerprint}` без локального пути. Relay хранит `hosts[].bindings` и отправляет хосту комнаты подписанный снимок `rooms.bindings.sync`; room host обновляет `workspaceAccess/canRunTests/bindingFingerprint` в registry и проверяет при `claim`/`reviews.claim`. Leader выбирает исполнителя только по синхронизированному binding; `task.create` передаёт `{roomId, taskId, grantId/assignmentId, workspaceMode}`, а не `projectPath` хоста комнаты; локальный путь резолвит host исполнителя/ревьюера.
+- Перед executable-проверкой reviewer host сверяет локальный `bindingFingerprint`/`gitCommit`/`dirtyDigest` с `result.base`/`workspaceFingerprint` из bundle. При несовпадении host-agent создаёт временный worktree/копию на точном `base` commit (или в temp-каталоге), применяет patch и только затем запускает проверки; путь и фактический fingerprint фиксируются в `checks`. Если это невозможно (нет доступа/сети/worktree), `canRunTests=false`/`checks.status=not_run`, зависящие критерии `unclear`, verdict `blocked`; `approved` с executable-критерием без проверенного fingerprint запрещён.
+
+### 16.6. Уточнения переходов, лимитов и legacy
+
+- **Legacy claim/finish:** новые правила (`locked, holder:true` без `attempts++`, сервисный claim/grant) действуют только при `protocol≥2` и `features.capabilityAuth=true`. Комнаты `schemaVersion<2`/protocol<2 сохраняют точное текущее поведение: `claim` инкрементирует `attempts` в соответствии с `roomSpace.ts`, `finish` сразу `done`/`error`/`cancelled`; переход на новые правила — только после обновления relay/клиентов и включения capabilityAuth.
+- **`tasks.submit` → `blocked`:** если хост при `submit` не смог собрать bundle в `maxReviewPackageBytes` (parts ≤ `maxArtifactParts`, total ≤ `maxReviewPackageBytes`), задача сохраняет `result.json`, освобождает lease, переходит `in_progress → blocked(blockedReason:"review_package_too_large")`, пишет `task.submitted` + `task.blocked`; assignment не создаётся; owner/admin может `tasks.resolve(open)` для уменьшения scope или `done` с аудитом.
+- **Advisory:** в `reviewMode=advisory` новый protocol `submit` переводит `in_progress → in_review` с `review.advisory=true`; `reviews.claim` разрешён в `in_review`; **любой** вердикт (`approved/changes_requested/blocked`) сохраняется в `reviews/`, после чего задача переходит `done` с `advisoryWarning`/`review.exemptReason="advisory"` (никогда не `changes_requested`/`blocked` из-за ревью). Если ревьюер недоступен/таймаут — лидер/хост один раз пытается назначить, затем `done` с предупреждением и событием `review.overdue`; `maxRounds` не блокирует. Legacy `finish` в advisory — `done` с предупреждением без review.
+- **`reassignedCount`:** сбрасывается в `0` при каждом новом `review.round`/новом `resultVersion` assignment; в раунде допускается ≤1 reassign; хост проверяет инвариант `0≤reassignedCount≤1`; при `blocked(reviewer_unavailable)` повторный claim только после `tasks.resolve(open)`.
+- **Права:** `tasks.resolve` — только owner/admin; `tasks.retry` — owner/admin/`svc:leader` при `attempts<maxAttempts` (без actor в payload); human-review из `blocked` допустим при `blockedReason ∈ {awaiting_human_review, no_reviewer, reviewer_unavailable}`, но не при `rounds_exhausted`; `reviews.create` и `tasks.resolve` требуют `secondApprovalId`/`approvalId` для conflict override.
+- **`opId`:** обязателен для всех state-changing команд кроме идемпотентных `heartbeat/sweep`; состояния чек-листа/чтения opId не требуют.
+- **Staging:** bundle staging выполняется reviewer host-agent'ом в `~/.osnova-deck/staging/reviews/<assignmentId>/<bundleSha256>.bundle.json` (`0700/0600`, вне workspace); `.git/info/exclude`/tracked-файлы не изменяются. Для workspace-доступа хосту разрешено создавать временный worktree/копию только в `~/.osnova-deck/worktrees/` (или temp dir) и удалять после ревью; рабочая копия пользователя не мутируется.
+- **`writeScope`:** `["**"]` пересекается со всеми задачами, включая задачи без явного scope; отсутствие scope у двух задач по-прежнему не считается пересечением; `[]` read-only.
+- **Схемы:** задача/assignment содержат `review.artifactChecksums/taskVersion/resultVersion/bundleParts/reviewLease`; `resultsCore` — опечатка, правильно `resultCore`; `dispatchPromptSha256` — deprecated alias `lease.promptSha256`; `secondOwnerConfirm` — запрещённый payload-параметр, заменён на `approvalId`/`secondApprovalId`.
+
+### 16.7. События, WS и legacy-курсор
+
+- **WS negotiation:** клиент указывает `?protocol=2` или подпротокол `osnova.v2` (или первое сообщение `hello` с `protocol/capabilities`); для protocol≥2 сервер шлёт `{protocol:2, eventId, seq, type, roomId, at, taskId?, detail}`. Для protocol<2 relay нормализует события в legacy-конверт `{type, roomId, at, detail}` по таблице:
+
+| Canonical | Legacy `protocol<2` |
+|---|---|
+| `task.*`, `review.requested`, `review.assigned`, `review.submitted`, `review.overdue`, `review.overridden` | `task.updated` с `{taskId, statusLegacy}` (review-подробности только в логе) |
+| `knowledge.*`, `knowledge.forced` | `knowledge.updated` с `{filename}` |
+| `consent.revoked`, `policy.updated`, `room.closed`, `queue.repaired`, `secret.redacted` | `room.updated` с `{warning?}` (или `member.updated` для consent) |
+| `team.*`, `expert.*`, `leader.*` | `team.updated` |
+
+- **Legacy `seq=0`:** стабильный синтетический `eventId = "legacy-" + zeroPadded(lineNumber)` вычисляется по номеру строки append-only файла (строки не переписываются); курсор `(afterTs, afterEventId)` использует его детерминированно. `events.list` `order:"desc"` по умолчанию, `afterSeq` — вперёд по возрастанию; повторные/пропущенные записи исключены.
+- **Hash/truncate order:** хост исполнителя/ревьюера усекает raw/логи до подписания receipt; хеши считаются по сохранённым усечённым байтам; `truncated/originalBytes` входят в подписанный `resultCore`/`reviewCore`; relay/room host не усекают после подписи; `artifacts.store` reject `413` при превышении; невалидный JSON после усечения → retry once → `blocked`.
+- **`maxReviewPackageBytes`:** общий потолок суммы всех частей bundle и метаданных; `maxBundleBytes` — на одну часть; `parts ≤ maxArtifactParts`; превышение любого → `blocked(review_package_too_large)`/`unclear`.
+- **Executable checks:** `checks[]` содержит `verifiedFingerprint`, `worktreePath?` (внутренний, не в knowledge), `not_run` reason; ревьюер сверяет fingerprint и при несовпадении не ставит `pass`.
+
+### 16.8. Дополнительные acceptance-тесты v4
+
+- Негативные: pairing с неверным PoP отклонён; hello/envelope с неизвестным/просроченным ключом или подменой `relayKeyId` → `403`; ротация/отзыв ключей; start-receipt отсутствует/просрочен/подменён → `submit`/`reviews.create` `403/409`; finish без start отклонён; `resultCore`/`reviewCore` tampering (verdict/criteria/raw) → `422`; `executionGrant`/assignment подмена с другого room/task/host → `403`.
+- Second-owner: один user не может `approvals.grant` своему запросу; просроченный/повторный/с другим payload `approvalId` → `409`; policy-флаг без approval → `403`; `policy-history`/manifestVersion audit.
+- Bindings/fingerprint: binding sync без path, устаревший binding не выбирается; несовпадение fingerprint → temp worktree или `executable` checks `not_run`/`blocked`; `.git/info/exclude` не изменяется.
+- Legacy: protocol<2 `claim` повторно инкрементирует attempts как сейчас, `finish` сразу `done`; protocol≥2 повторный claim → `locked, holder:true` без attempts; advisory verdict always done+warning; `submit` huge bundle → `blocked(review_package_too_large)`; WS legacy mapping и legacy eventId/cursor детерминированы; `writeScope ["**"]` конфликтует с отсутствием scope; reassignedCount reset на новый round; staging вне workspace.
+
+---
+
+*Документ описывает целевую модель; реализация — отдельные изменения в host-agent (Node/Rust), relay, protocol и клиентах с тестами из §12 и §16.8.*
 
 
-## 16. Уточнения после ревью v3 (обязательны к учёту)
+### 16.9. Границы модели угрозы, канонизация и поэтапность
 
-1. **Граница доверия relay.** Relay в v1 — доверенный авторизационный центр: он аутентифицирует пользователя, хранит членство/роли и владеет `perHostPairingSecret`, поэтому может выпускать корректный auth-envelope. HMAC от скомпрометированного relay не защищает; компрометация relay/его администратора **не входит** в модель угрозы v1. Недоверенными для identity остаются лидер/агенты и payload: личность исполнителя/ревьюера подтверждает только `run_receipt`, подписанный ключом хоста. Если компрометация relay должна входить в модель угрозы — нужны асимметричные envelope-подписи акторов/пользователей (этап 5), HMAC для этого недостаточно.
+1. **Граница доверия relay.** Relay в v1 — доверенный авторизационный центр: он аутентифицирует пользователя, хранит членство/роли и выпускает подписанный Ed25519-envelope (§16.1); host пинит relay-ключ из pairing. Компрометация relay/его администратора **не входит** в модель угрозы v1 (в этом случае подпись relay корректна); недоверенными для identity остаются лидер/агенты и payload — личность исполнителя/ревьюера подтверждает `run_receipt`, подписанный ключом его хоста (§16.2/§16.3). Асимметричные envelope-подписи пользователей/акторов — возможное расширение этапа 5, не требование v1.
 2. **`_history` и независимость ревью.** Чтобы проверка §6.1(1) работала уже в этапе 1, `rooms.knowledge.publish` с этапа 1 пишет минимальную запись авторства в `_history` (`filename`, `actorId`, `sha256`, `version`, `ts`); полный API версий/истории/тегов — этап 4. Если истории для проверяемого артефакта нет, «ревьюер не автор знания» = unknown: кандидат не выбирается автоматически, требуется human-review; считать его independent нельзя.
 3. **Канонизация модели для `independence`.** Сравнивать display-name нельзя. Хост вычисляет `modelKey`: lower-case, удалить префикс `<providerID>/` (например `deepseek/deepseek-v4.1-flash` → `deepseek-v4.1-flash`), применить alias-таблицу каталога моделей (например `self-opt/deepseek-v4.1-flash` → `deepseek-v4.1-flash`; `deepseek-v4.1-flash` и `deepseek/deepseek-v4.1-flash` — одна модель). `sameModel=true` только при равенстве канонических `modelKey`; `differentHarness` — по каноническому `agent.kind/harness`, не по display-name. Если модель/алиас не разрешается, `independence` неполна → автоматический выбор такого ревьюера запрещён (только human-review или явный weak-policy с предупреждением).
 4. **Human-review и `createdBy`.** В `result` поля `createdBy` нет: формулировки «`createdBy` результата» в §6.1/§9.2 читать как **`task.createdBy`** (создатель задачи). Запрет для human-ревьюера остаётся: `assignee`, `producedBy`, `authors`, редактор артефакта по `_history`, `task.createdBy`. Если единственный owner одновременно создал задачу и не может быть ревьюером, аварийный путь — `tasks.resolve` с `reason`/аудитом (не human-review). Правила owner-override/second-owner не меняются.
