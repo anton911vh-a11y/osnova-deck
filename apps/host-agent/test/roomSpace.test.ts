@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { RoomSpace } from "../src/roomSpace.ts";
+import { hashResultCore, loadOrCreateHostIdentity, newReceiptId, sha256Hex, signRunReceipt } from "../src/roomCrypto.ts";
 
 let home: string;
 beforeEach(async () => {
@@ -372,4 +373,49 @@ it("runs the required review flow: in_review, assignment, approved and rework ex
     verdict: "changes_requested", summary: "still bad", criteria: [{ id: "AC-1", status: "fail", evidence: "no" }],
   });
   expect(blocked).toMatchObject({ status: "blocked", reviewState: "blocked", blockedReason: "rounds_exhausted" });
+});
+
+it("requires signed start/finish receipts when capabilityAuth is enabled", async () => {
+  const roomId = "room_receipts";
+  const space = new RoomSpace(home, roomId);
+  await mkdir(join(home, "shared", "rooms", roomId), { recursive: true });
+  await writeFile(join(home, "shared", "rooms", roomId, "manifest.json"), JSON.stringify({
+    schemaVersion: 2, protocolMin: 2, roomId, version: 1, createdAt: Date.now(), updatedAt: Date.now(),
+    policy: { reviewMode: "off", allowSameHarnessReview: false, allowOwnerConflictOverride: false, requireSecondOwnerForConflictOverride: true },
+    features: { review: false, knowledgeVersions: false, dependencies: true, writeScopes: true, artifacts: true, capabilityAuth: true },
+    limits: { maxRounds: 2 },
+  }));
+  const identity = await loadOrCreateHostIdentity(home);
+  await space.syncKeys({ keys: [{ hostId: "h1", keyId: identity.keyId, publicKey: identity.publicKey, status: "active" }] });
+  const created = await space.createTask({ title: "Signed task", prompt: "Do signed work" });
+  const id = created.taskId;
+  const claimed = await space.claimTask({ taskId: id, agentId: "agent:h1:author" });
+  const promptSha256 = String(claimed.lease ? sha256Hex("Do signed work") : "");
+  const now = Date.now();
+  const startReceipt = signRunReceipt(identity, {
+    receiptId: newReceiptId("start"), phase: "start", roomId, taskId: id, purpose: "task", hostId: "h1", agentId: "author",
+    actorId: "agent:h1:author", promptSha256, leaseId: String(claimed.lease?.id), issuedAt: now, expiresAt: now + 600_000,
+  });
+  const resultInput = {
+    taskId: id, summary: "signed done", origin: "agent", producedBy: "agent:h1:author", authors: ["agent:h1:author"],
+    version: 1, createdAt: 1760000000000, artifacts: [], baseTaskVersion: 1, workspaceFingerprint: "git:abc:tree:def",
+    changes: { mode: "none" }, checks: [], contextRefs: [], environment: { toolchains: {} }, model: "m",
+    openQuestions: [], reproducibility: { commands: [], environmentPinned: false },
+  };
+  const resultSha256 = hashResultCore(resultInput as Record<string, unknown>);
+  const finishFields = {
+    receiptId: newReceiptId("finish"), phase: "finish" as const, startReceiptId: startReceipt.receiptId,
+    roomId, taskId: id, purpose: "task" as const, hostId: "h1", agentId: "author", actorId: "agent:h1:author",
+    promptSha256, resultSha256, issuedAt: now, expiresAt: now + 600_000,
+  };
+  const finishReceipt = signRunReceipt(identity, finishFields);
+  const badReceipt = signRunReceipt(identity, { ...finishFields, resultSha256: sha256Hex("tampered") });
+  await expect(space.submitTask({ taskId: id, leaseId: String(claimed.lease?.id), result: resultInput, startReceipt, runReceipt: badReceipt }))
+    .rejects.toMatchObject({ code: "conflict" });
+  await expect(space.submitTask({ taskId: id, leaseId: String(claimed.lease?.id), result: resultInput }))
+    .rejects.toMatchObject({ code: "forbidden" });
+  const submitted = await space.submitTask({ taskId: id, leaseId: String(claimed.lease?.id), result: resultInput, startReceipt, runReceipt: finishReceipt });
+  expect(submitted).toMatchObject({ ok: true, status: "done", resultVersion: 1, resultSha256 });
+  const stored = JSON.parse(await readFile(join(home, "shared", "rooms", roomId, "tasks", `${id}.result.json`), "utf8"));
+  expect(stored).toMatchObject({ runReceiptId: finishReceipt.receiptId, startReceiptId: startReceipt.receiptId, resultSha256 });
 });

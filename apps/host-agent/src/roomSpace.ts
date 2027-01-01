@@ -7,6 +7,7 @@ import {
   type RoomManifestLimits, type RoomManifestPolicy, type RoomMessage,
 } from "@osnova-deck/protocol";
 import { HostError, record, string, optionalString } from "./util.ts";
+import { verifyRunReceipt, type SignedRunReceipt } from "./roomCrypto.ts";
 
 const TTL_LOCK = 300_000;
 const MIN_LEASE_MS = 30_000;
@@ -649,6 +650,70 @@ export class RoomSpace {
     });
   }
 
+  private async readKeySnapshot(): Promise<Array<Record<string, unknown>>> {
+    const doc = await this.readJson<{ keys?: unknown }>(this.path("agents", "keys.json"));
+    return Array.isArray(doc?.keys) ? doc.keys.filter((key): key is Record<string, unknown> => Boolean(key) && typeof key === "object") : [];
+  }
+
+  /** Stage 1c bootstrap: relay delivers the hosts' public-key snapshot. */
+  async syncKeys(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.serialize(async () => {
+      await this.ensure();
+      const snapshot = payload.snapshot !== undefined ? record(payload.snapshot) : payload;
+      const rawKeys = snapshot.keys;
+      if (!Array.isArray(rawKeys)) throw new HostError("bad-request", "keys snapshot must contain keys[]");
+      const keys: Array<Record<string, unknown>> = [];
+      for (const raw of rawKeys) {
+        const key = record(raw);
+        const hostId = string(key.hostId, "key.hostId");
+        const keyId = string(key.keyId, "key.keyId");
+        const publicKey = string(key.publicKey, "key.publicKey");
+        keys.push({ ...key, hostId, keyId, publicKey });
+      }
+      await this.writeJsonAtomic(this.path("agents", "keys.json"), { generatedAt: Date.now(), keys });
+      return { ok: true, keys: keys.length };
+    });
+  }
+
+  private async publicKeyFor(actorId: string, keyId?: string): Promise<string | undefined> {
+    const match = /^agent:([^:]+):/.exec(actorId);
+    const hostId = match ? match[1] : actorId;
+    const keys = await this.readKeySnapshot();
+    const candidates = keys.filter(key => key.hostId === hostId && key.status !== "revoked");
+    const found = (keyId ? candidates.find(key => key.keyId === keyId) : candidates.find(key => key.status === "active" || key.status === undefined)) ?? candidates[0];
+    return typeof found?.publicKey === "string" ? found.publicKey : undefined;
+  }
+
+  /** With capabilities.capabilityAuth enabled, submit requires signed start+finish receipts bound to actor, prompt and result hash. */
+  private async verifyTaskReceipts(
+    payload: Record<string, unknown>, base: Record<string, unknown>, resultCore: Record<string, unknown>, resultSha256: string, manifest: RoomManifest,
+  ): Promise<{ runReceiptId?: string; startReceiptId?: string }> {
+    if (!manifest.features.capabilityAuth) {
+      return { ...(typeof payload.runReceiptId === "string" ? { runReceiptId: payload.runReceiptId } : {}) };
+    }
+    const start = payload.startReceipt as SignedRunReceipt | undefined;
+    const finish = payload.runReceipt as SignedRunReceipt | undefined;
+    if (!start || typeof start !== "object" || !finish || typeof finish !== "object") {
+      throw new HostError("forbidden", "Signed start/finish run receipts are required");
+    }
+    const actorId = String(resultCore.producedBy ?? base.assignee ?? "");
+    const publicKey = await this.publicKeyFor(actorId, finish.keyId);
+    if (!publicKey) throw new HostError("forbidden", "Unknown host key for run receipts");
+    for (const [label, receipt] of [["start", start], ["finish", finish]] as const) {
+      const invalid = verifyRunReceipt(receipt, publicKey);
+      if (invalid) throw new HostError("forbidden", label + " receipt: " + invalid);
+      if (receipt.roomId !== this.roomId || receipt.taskId !== base.id) throw new HostError("forbidden", label + " receipt is bound to another room/task");
+      if (receipt.actorId !== actorId) throw new HostError("forbidden", label + " receipt actor mismatch");
+      if (receipt.purpose !== "task") throw new HostError("forbidden", label + " receipt purpose mismatch");
+      if (receipt.promptSha256 !== String(base.dispatchPromptSha256 ?? "")) throw new HostError("conflict", label + " receipt prompt hash mismatch");
+    }
+    if (start.phase !== "start" || finish.phase !== "finish") throw new HostError("forbidden", "Receipt phase mismatch");
+    if (finish.startReceiptId !== start.receiptId) throw new HostError("conflict", "Finish receipt is not linked to start receipt");
+    if (finish.resultSha256 !== resultSha256) throw new HostError("conflict", "Finish receipt result hash mismatch");
+    if (finish.keyId !== start.keyId) throw new HostError("forbidden", "Receipt key mismatch");
+    return { runReceiptId: finish.receiptId, startReceiptId: start.receiptId };
+  }
+
   private artifactPath(taskId: string, name: string): string {
     const safe = safeName(name, "name");
     const target = resolve(this.root, "artifacts", taskId, safe);
@@ -765,15 +830,16 @@ export class RoomSpace {
         origin: resultInput.origin === "orchestration" ? "orchestration" : "agent",
         producedBy,
         authors: authors.length ? authors : [producedBy],
-        version: resultVersion,
-        createdAt: Date.now(),
+        version: typeof resultInput.version === "number" ? resultInput.version : resultVersion,
+        createdAt: typeof resultInput.createdAt === "number" ? resultInput.createdAt : Date.now(),
       };
       const resultSha256 = createHash("sha256").update(canonicalJson(resultCore), "utf8").digest("hex");
-      const storedResult = { ...resultCore, ...(typeof payload.runReceiptId === "string" ? { runReceiptId: payload.runReceiptId } : {}), resultSha256 };
+      const manifest = (await this.getManifest()).manifest;
+      const receipts = await this.verifyTaskReceipts(payload, base, resultCore, resultSha256, manifest);
+      const storedResult = { ...resultCore, ...(receipts.runReceiptId ? { runReceiptId: receipts.runReceiptId } : {}), ...(receipts.startReceiptId ? { startReceiptId: receipts.startReceiptId } : {}), resultSha256 };
       await this.writeJsonAtomic(this.path("tasks", `${taskId}.result.json`), storedResult);
       const now = Date.now();
       const nextVersion = (typeof base.version === "number" ? base.version : 0) + 1;
-      const manifest = (await this.getManifest()).manifest;
       const reviewRequired = manifest.policy.reviewMode === "required";
       const resultPointer = { path: `tasks/${taskId}.result.json`, version: resultVersion, sha256: resultSha256 };
       if (reviewRequired) {
@@ -1497,7 +1563,7 @@ export class RoomSpace {
   /** Idempotent mutation wrapper: an opId replay returns the stored result; a different payload is a conflict. */
   async dispatch(cmd: string, payload: Record<string, unknown>): Promise<unknown> {
     const name = cmd.replace(/^rooms\./, "");
-    const mutating = /^(tasks\.(create|claim|finish|cancel|heartbeat|release|sweep|submit)|reviews\.(claim|create)|knowledge\.(publish|delete)|messages\.post|team\.set|agents\.sync|manifest\.set|artifacts\.store)$/.test(name);
+    const mutating = /^(tasks\.(create|claim|finish|cancel|heartbeat|release|sweep|submit)|reviews\.(claim|create)|knowledge\.(publish|delete)|messages\.post|team\.set|agents\.sync|manifest\.set|artifacts\.store|keys\.sync)$/.test(name);
     const opId = typeof payload.opId === "string" && payload.opId.trim() ? payload.opId.trim() : undefined;
     const payloadSha256 = opId ? createHash("sha256").update(canonicalJson({ ...payload, opId: undefined }), "utf8").digest("hex") : "";
     if (mutating && opId) {
@@ -1529,6 +1595,7 @@ export class RoomSpace {
       case "reviews.get": return this.getReview(payload);
       case "artifacts.store": return this.storeArtifact(payload);
       case "artifacts.read": return this.readArtifact(payload);
+      case "keys.sync": return this.syncKeys(payload);
       case "tasks.get": return this.getTask(payload);
       case "tasks.list": return this.listTasks();
       case "knowledge.list": return this.listKnowledge();
