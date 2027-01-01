@@ -318,3 +318,58 @@ it("stores bounded artifacts and submits a task result with lease validation", a
   await expect(space.submitTask({ taskId: id, result: { summary: "again" } })).rejects.toMatchObject({ code: "conflict" });
   await expect(stat(join(home, "shared", "rooms", "room_submit", "locks", `task-${id}.lock`))).rejects.toThrow();
 });
+
+it("runs the required review flow: in_review, assignment, approved and rework exhaustion", async () => {
+  const roomId = "room_review";
+  const space = new RoomSpace(home, roomId);
+  await mkdir(join(home, "shared", "rooms", roomId), { recursive: true });
+  await writeFile(join(home, "shared", "rooms", roomId, "manifest.json"), JSON.stringify({
+    schemaVersion: 2, protocolMin: 2, roomId, version: 1, createdAt: Date.now(), updatedAt: Date.now(),
+    policy: { reviewMode: "required", allowSameHarnessReview: false, allowOwnerConflictOverride: false, requireSecondOwnerForConflictOverride: true },
+    features: { review: true, knowledgeVersions: false, dependencies: false, writeScopes: false, artifacts: false, capabilityAuth: false },
+    limits: { maxRounds: 2 },
+  }));
+
+  const makeTask = async (title: string, prompt: string) => {
+    const created = await space.createTask({ title, prompt, acceptance: ["delivered"] });
+    const claimed = await space.claimTask({ taskId: created.taskId, agentId: "agent:h1:author" });
+    const submitted = await space.submitTask({ taskId: created.taskId, leaseId: String(claimed.lease?.id), agentId: "agent:h1:author", result: { summary: "delivered", authors: ["agent:h1:author"] } });
+    return { id: created.taskId, submitted };
+  };
+
+  const one = await makeTask("Review once", "Do one");
+  expect(one.submitted).toMatchObject({ ok: true, status: "in_review", resultVersion: 1 });
+  expect((await space.getTask({ taskId: one.id }))?.review).toMatchObject({ state: "pending", round: 0 });
+  await expect(space.claimReview({ taskId: one.id, reviewer: "agent:h1:author" })).rejects.toMatchObject({ code: "forbidden" });
+  const claimedOne = await space.claimReview({ taskId: one.id, reviewer: "agent:h2:reviewer" });
+  expect(claimedOne.assignment).toMatchObject({ round: 1, reviewer: "agent:h2:reviewer", resultVersion: 1 });
+  expect(claimedOne.bundle).toMatchObject({ task: { id: one.id } });
+  await expect(space.createReview({ taskId: one.id, reviewer: "agent:h2:reviewer", assignmentId: String((claimedOne.assignment as any).assignmentId), verdict: "approved", criteria: [], summary: "ok" }))
+    .rejects.toMatchObject({ code: "conflict" });
+  const approved = await space.createReview({
+    taskId: one.id, reviewer: "agent:h2:reviewer", assignmentId: String((claimedOne.assignment as any).assignmentId),
+    verdict: "approved", summary: "looks good", criteria: [{ id: "AC-1", status: "pass", evidence: "report" }],
+  });
+  expect(approved).toMatchObject({ ok: true, status: "done", reviewState: "approved" });
+  expect((await space.getTask({ taskId: one.id }))?.status).toBe("done");
+  expect((await space.listReviews({ taskId: one.id })).reviews).toHaveLength(1);
+
+  const two = await makeTask("Rework me", "Do two");
+  const firstAssignment = await space.claimReview({ taskId: two.id, reviewer: "agent:h2:reviewer" });
+  const firstReview = await space.createReview({
+    taskId: two.id, reviewer: "agent:h2:reviewer", assignmentId: String((firstAssignment.assignment as any).assignmentId),
+    verdict: "changes_requested", summary: "fix it", criteria: [{ id: "AC-1", status: "fail", evidence: "not yet" }],
+  });
+  expect(firstReview).toMatchObject({ status: "changes_requested", reviewState: "changes_requested" });
+  const reclaimed = await space.claimTask({ taskId: two.id, agentId: "agent:h1:author" });
+  expect(reclaimed.ok).toBe(true);
+  const resubmitted = await space.submitTask({ taskId: two.id, leaseId: String(reclaimed.lease?.id), agentId: "agent:h1:author", result: { summary: "fixed", authors: ["agent:h1:author"] } });
+  expect(resubmitted).toMatchObject({ status: "in_review", resultVersion: 2 });
+  const secondAssignment = await space.claimReview({ taskId: two.id, reviewer: "agent:h2:reviewer" });
+  expect(secondAssignment.assignment).toMatchObject({ round: 2, resultVersion: 2 });
+  const blocked = await space.createReview({
+    taskId: two.id, reviewer: "agent:h2:reviewer", assignmentId: String((secondAssignment.assignment as any).assignmentId),
+    verdict: "changes_requested", summary: "still bad", criteria: [{ id: "AC-1", status: "fail", evidence: "no" }],
+  });
+  expect(blocked).toMatchObject({ status: "blocked", reviewState: "blocked", blockedReason: "rounds_exhausted" });
+});

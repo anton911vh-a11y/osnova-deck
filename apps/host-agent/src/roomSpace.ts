@@ -773,6 +773,50 @@ export class RoomSpace {
       await this.writeJsonAtomic(this.path("tasks", `${taskId}.result.json`), storedResult);
       const now = Date.now();
       const nextVersion = (typeof base.version === "number" ? base.version : 0) + 1;
+      const manifest = (await this.getManifest()).manifest;
+      const reviewRequired = manifest.policy.reviewMode === "required";
+      const resultPointer = { path: `tasks/${taskId}.result.json`, version: resultVersion, sha256: resultSha256 };
+      if (reviewRequired) {
+        const bundleName = `review-v${resultVersion}.bundle.json`;
+        const bundle = {
+          schemaVersion: 1,
+          task: { id: taskId, title: base.title, prompt: base.prompt, acceptance: base.acceptance ?? [], parentId: base.parentId ?? null },
+          result: resultCore,
+          artifacts: checkedArtifacts,
+          knowledgeRefs: Array.isArray(resultInput.knowledgeRefs) ? resultInput.knowledgeRefs : [],
+        };
+        const bundleText = JSON.stringify(bundle);
+        const bundleSha256 = createHash("sha256").update(bundleText, "utf8").digest("hex");
+        const bundlePath = this.artifactPath(taskId, bundleName);
+        await mkdir(join(this.root, "artifacts", taskId), { recursive: true });
+        await writeFile(bundlePath, bundleText, { encoding: "utf8", mode: 0o600 });
+        const artifactChecksums = Object.fromEntries(checkedArtifacts.map(artifact => [String(artifact.path), String(artifact.sha256)]));
+        const priorReview = base.review && typeof base.review === "object" ? base.review as Record<string, unknown> : undefined;
+        const review = {
+          required: true,
+          state: "pending",
+          round: typeof priorReview?.round === "number" ? priorReview.round : 0,
+          reassignedCount: 0,
+          maxRounds: manifest.limits.maxRounds,
+          resultVersion,
+          taskVersion: nextVersion,
+          bundleRef: `artifacts/${taskId}/${bundleName}`,
+          bundleSha256,
+          artifactChecksums,
+          requestedAt: now,
+          latestReviewId: typeof priorReview?.latestReviewId === "string" ? priorReview.latestReviewId : null,
+        };
+        const updated = {
+          ...base, status: "in_review", outcome: null, finishedAt: null, lease: null,
+          version: nextVersion, updatedAt: now, result: resultPointer, review,
+          ...(typeof resultCore.summary === "string" ? { summary: resultCore.summary } : {}),
+        };
+        await this.writeTaskRecord(updated);
+        await this.releaseLock(`task-${taskId}`);
+        await this.appendEvent("task.submitted", agentId, taskId, { resultVersion, resultSha256 });
+        await this.appendEvent("review.requested", agentId, taskId, { reviewRound: review.round, bundleSha256 });
+        return { ok: true, taskId, status: "in_review", resultVersion, resultSha256, bundleRef: review.bundleRef, bundleSha256, result: storedResult };
+      }
       const updated = {
         ...base,
         status: "done",
@@ -781,7 +825,7 @@ export class RoomSpace {
         lease: null,
         version: nextVersion,
         updatedAt: now,
-        result: { path: `tasks/${taskId}.result.json`, version: resultVersion, sha256: resultSha256 },
+        result: resultPointer,
         ...(typeof resultCore.summary === "string" ? { summary: resultCore.summary } : {}),
       };
       await this.writeTaskRecord(updated);
@@ -790,6 +834,191 @@ export class RoomSpace {
       await this.appendEvent("task.done", agentId, taskId, { outcome: "done", resultVersion });
       return { ok: true, taskId, status: "done", resultVersion, resultSha256, result: storedResult };
     });
+  }
+
+  private reviewerHostOf(reviewer: string): string | null {
+    const match = /^agent:([^:]+):/.exec(reviewer);
+    return match ? match[1] : null;
+  }
+
+  private async readReviewIndex(taskId: string): Promise<{ reviews: Array<Record<string, unknown>> }> {
+    const index = await this.readJson<{ reviews?: Array<Record<string, unknown>> }>(this.path("reviews", taskId, "index.json"));
+    return { reviews: Array.isArray(index?.reviews) ? index.reviews : [] };
+  }
+
+  /** Assign an independent agent reviewer (reviewMode=required) and return the saved review bundle. */
+  async claimReview(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.serialize(async () => {
+      await this.ensure();
+      const taskId = assertTaskId(string(payload.taskId, "taskId"));
+      const reviewer = string(payload.reviewer, "reviewer");
+      const base = await this.loadBaseTask(taskId);
+      if (base.status !== "in_review") throw new HostError("conflict", "Task is not awaiting review");
+      const review = base.review && typeof base.review === "object" ? base.review as Record<string, unknown> : undefined;
+      if (!review || review.state !== "pending") throw new HostError("conflict", "Review is not pending");
+      const resultMeta = base.result && typeof base.result === "object" ? base.result as Record<string, unknown> : {};
+      const resultVersion = Number(resultMeta.version ?? 0);
+      const storedResult = (await this.readJson<Record<string, unknown>>(this.path("tasks", `${taskId}.result.json`))) ?? {};
+      const authors = Array.isArray(storedResult.authors) ? storedResult.authors : [];
+      if (reviewer === base.assignee || reviewer === storedResult.producedBy || authors.includes(reviewer)) {
+        throw new HostError("forbidden", "Reviewer must be independent from the author");
+      }
+      if (review.assignmentId && review.resultVersion === resultVersion && payload.reassign !== true) {
+        throw new HostError("conflict", "Review is already assigned");
+      }
+      const previousRound = typeof review.round === "number" ? review.round : 0;
+      const isNewResult = !review.assignmentId;
+      const round = isNewResult ? Math.max(1, previousRound + 1) : previousRound;
+      const reassignedCount = isNewResult ? 0 : (typeof review.reassignedCount === "number" ? review.reassignedCount : 0) + 1;
+      if (!isNewResult && reassignedCount > 1) throw new HostError("conflict", "Reviewer reassignment limit reached");
+      const rawTtl = payload.ttlMs === undefined ? 600_000 : payload.ttlMs;
+      if (typeof rawTtl !== "number" || !Number.isInteger(rawTtl) || rawTtl < 30_000 || rawTtl > 1_800_000) {
+        throw new HostError("bad-request", "ttlMs out of range");
+      }
+      const now = Date.now();
+      const assignment = {
+        assignmentId: `rasg-${randomUUID()}`,
+        taskId,
+        round,
+        resultVersion,
+        taskVersion: typeof base.version === "number" ? base.version : 0,
+        reviewer,
+        reviewerHostId: this.reviewerHostOf(reviewer),
+        artifactChecksums: review.artifactChecksums ?? {},
+        bundleRef: review.bundleRef,
+        bundleSha256: review.bundleSha256,
+        promptSha256: review.bundleSha256,
+        nonce: randomUUID(),
+        issuedAt: now,
+        expiresAt: now + rawTtl,
+        status: "active",
+      };
+      await mkdir(this.path("assignments", taskId), { recursive: true });
+      await this.writeJsonAtomic(this.path("assignments", taskId, `${assignment.assignmentId}.json`), assignment);
+      await this.acquireLock(`review-${taskId}`, reviewer);
+      const nextReview = {
+        ...review, reviewer, state: "pending", round, reassignedCount,
+        assignmentId: assignment.assignmentId, resultVersion, taskVersion: assignment.taskVersion,
+        issuedAt: now, expiresAt: assignment.expiresAt,
+      };
+      const updated = { ...base, review: nextReview, version: (typeof base.version === "number" ? base.version : 0) + 1, updatedAt: now };
+      await this.writeTaskRecord(updated);
+      await this.appendEvent("review.assigned", reviewer, taskId, { assignmentId: assignment.assignmentId, round, reassignedCount });
+      let bundle: unknown = null;
+      if (typeof review.bundleRef === "string") {
+        try { bundle = JSON.parse(await readFile(this.resolveResultPath(taskId, review.bundleRef), "utf8")); } catch { bundle = null; }
+      }
+      return { ok: true, assignment, bundle };
+    });
+  }
+
+  /** Record an agent/human review and apply the verdict to the task state machine. */
+  async createReview(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.serialize(async () => {
+      await this.ensure();
+      const taskId = assertTaskId(string(payload.taskId, "taskId"));
+      const reviewer = string(payload.reviewer, "reviewer");
+      const base = await this.loadBaseTask(taskId);
+      if (base.status !== "in_review") throw new HostError("conflict", "Task is not awaiting review");
+      const review = base.review && typeof base.review === "object" ? base.review as Record<string, unknown> : undefined;
+      if (!review) throw new HostError("conflict", "Review state missing");
+      const assignmentId = optionalString(payload.assignmentId, "assignmentId") ?? String(review.assignmentId ?? "");
+      if (!assignmentId || assignmentId !== review.assignmentId) throw new HostError("conflict", "Assignment mismatch");
+      const assignment = await this.readJson<Record<string, unknown>>(this.path("assignments", taskId, `${assignmentId}.json`));
+      if (!assignment || assignment.status === "revoked" || assignment.status === "expired") throw new HostError("conflict", "Assignment is not active");
+      if (reviewer !== assignment.reviewer) throw new HostError("forbidden", "Reviewer does not match assignment");
+      const resultMeta = base.result && typeof base.result === "object" ? base.result as Record<string, unknown> : {};
+      const resultVersion = Number(resultMeta.version ?? 0);
+      if (typeof payload.resultVersion === "number" && payload.resultVersion !== resultVersion) throw new HostError("conflict", "Result version mismatch");
+      const verdict = string(payload.verdict, "verdict");
+      if (!["approved", "changes_requested", "blocked"].includes(verdict)) throw new HostError("bad-request", "Invalid verdict");
+      const criteria = Array.isArray(payload.criteria) ? payload.criteria.map(item => record(item)) : [];
+      for (const criterion of criteria) {
+        const status = criterion.status;
+        if (!["pass", "fail", "unclear", "n/a"].includes(String(status))) throw new HostError("bad-request", "Invalid criterion status");
+        if (status === "pass" && (typeof criterion.evidence !== "string" || !criterion.evidence.trim())) throw new HostError("bad-request", "Criterion pass requires evidence");
+      }
+      const findings = Array.isArray(payload.findings) ? payload.findings.map(item => record(item)) : [];
+      if (verdict === "approved") {
+        if (criteria.some(criterion => criterion.status !== "pass" && criterion.status !== "n/a")) throw new HostError("conflict", "Approved review requires all criteria pass or n/a");
+        if (findings.some(finding => finding.severity === "blocker" || finding.severity === "major")) throw new HostError("conflict", "Approved review cannot contain blocker/major findings");
+        const acceptance = Array.isArray(base.acceptance) ? base.acceptance as Array<Record<string, unknown>> : [];
+        const passed = new Set(criteria.filter(criterion => criterion.status === "pass" || criterion.status === "n/a").map(criterion => String(criterion.id)));
+        if (acceptance.some(criterion => !passed.has(String(criterion.id)))) throw new HostError("conflict", "Approved review must cover all acceptance criteria");
+      }
+      const index = await this.readReviewIndex(taskId);
+      const reviewId = `rev-${taskId}-${String(index.reviews.length + 1).padStart(2, "0")}`;
+      const now = Date.now();
+      const storedReview: Record<string, unknown> = {
+        schemaVersion: 2, id: reviewId, taskId, reviewer, assignmentId, bundleSha256: assignment.bundleSha256,
+        createdAt: now, taskVersion: assignment.taskVersion, resultVersion,
+        artifactChecksums: assignment.artifactChecksums ?? review.artifactChecksums ?? {},
+        verdict, summary: typeof payload.summary === "string" ? payload.summary : "",
+        criteria, findings, checks: Array.isArray(payload.checks) ? payload.checks : [],
+        rawOutputRef: payload.rawOutputRef ?? null, rawOutputSha256: payload.rawOutputSha256 ?? null,
+        ...(typeof payload.runReceiptId === "string" ? { runReceiptId: payload.runReceiptId } : {}),
+        ...(typeof payload.reason === "string" ? { reason: payload.reason } : {}),
+      };
+      await mkdir(this.path("reviews", taskId), { recursive: true });
+      await this.writeJsonAtomic(this.path("reviews", taskId, `${reviewId}.json`), storedReview);
+      index.reviews.push({ id: reviewId, round: review.round ?? 1, verdict, createdAt: now, reviewer, resultVersion });
+      await this.writeJsonAtomic(this.path("reviews", taskId, "index.json"), index);
+      await this.writeJsonAtomic(this.path("assignments", taskId, `${assignmentId}.json`), { ...assignment, status: "used", usedAt: now });
+      await this.releaseLock(`review-${taskId}`);
+      const round = typeof review.round === "number" ? review.round : 1;
+      const maxRounds = typeof review.maxRounds === "number" ? review.maxRounds : 2;
+      let nextStatus: string;
+      let blockedReason: string | null = null;
+      let reviewState: string;
+      if (verdict === "approved") {
+        nextStatus = "done";
+        reviewState = "approved";
+      } else if (verdict === "changes_requested") {
+        if (round < maxRounds) {
+          nextStatus = "changes_requested";
+          reviewState = "changes_requested";
+        } else {
+          nextStatus = "blocked";
+          blockedReason = "rounds_exhausted";
+          reviewState = "blocked";
+        }
+      } else {
+        nextStatus = "blocked";
+        blockedReason = typeof payload.blockedReason === "string" ? payload.blockedReason : "manual";
+        reviewState = "blocked";
+      }
+      const nextReview = { ...review, state: reviewState, latestReviewId: reviewId, ...(blockedReason ? { blockedReason } : {}) };
+      const updated = {
+        ...base, status: nextStatus, review: nextReview,
+        version: (typeof base.version === "number" ? base.version : 0) + 1, updatedAt: now,
+        ...(nextStatus === "done" ? { outcome: "done", finishedAt: now } : {}),
+        ...(blockedReason ? { blockedReason } : {}),
+      };
+      await this.writeTaskRecord(updated);
+      await this.appendEvent("review.submitted", reviewer, taskId, { reviewId, verdict });
+      await this.appendEvent(verdict === "approved" ? "task.approved" : verdict === "changes_requested" ? "task.changes_requested" : "task.blocked", reviewer, taskId, { reviewId, verdict });
+      if (verdict === "approved") await this.appendEvent("task.done", reviewer, taskId, { outcome: "done", reviewId });
+      return { ok: true, review: storedReview, status: nextStatus, reviewState, ...(blockedReason ? { blockedReason } : {}) };
+    });
+  }
+
+  async listReviews(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const taskId = assertTaskId(string(payload.taskId, "taskId"));
+    const index = await this.readReviewIndex(taskId);
+    const task = await this.getTask({ taskId });
+    const currentResultVersion = task?.result && typeof task.result === "object" ? Number((task.result as Record<string, unknown>).version ?? 0) : undefined;
+    for (const entry of index.reviews) {
+      if (currentResultVersion !== undefined && typeof entry.resultVersion === "number") entry.stale = entry.resultVersion !== currentResultVersion;
+      else if (typeof entry.resultVersion === "number") entry.stale = false;
+    }
+    return { reviews: index.reviews };
+  }
+
+  async getReview(payload: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+    const taskId = assertTaskId(string(payload.taskId, "taskId"));
+    const reviewId = string(payload.reviewId, "reviewId");
+    const review = await this.readJson<Record<string, unknown>>(this.path("reviews", taskId, `${reviewId}.json`));
+    return review ?? null;
   }
 
   /** Зафиксировать результат (сводку, артефакт) и снять блокировку. */
@@ -1268,7 +1497,7 @@ export class RoomSpace {
   /** Idempotent mutation wrapper: an opId replay returns the stored result; a different payload is a conflict. */
   async dispatch(cmd: string, payload: Record<string, unknown>): Promise<unknown> {
     const name = cmd.replace(/^rooms\./, "");
-    const mutating = /^(tasks\.(create|claim|finish|cancel|heartbeat|release|sweep|submit)|knowledge\.(publish|delete)|messages\.post|team\.set|agents\.sync|manifest\.set|artifacts\.store)$/.test(name);
+    const mutating = /^(tasks\.(create|claim|finish|cancel|heartbeat|release|sweep|submit)|reviews\.(claim|create)|knowledge\.(publish|delete)|messages\.post|team\.set|agents\.sync|manifest\.set|artifacts\.store)$/.test(name);
     const opId = typeof payload.opId === "string" && payload.opId.trim() ? payload.opId.trim() : undefined;
     const payloadSha256 = opId ? createHash("sha256").update(canonicalJson({ ...payload, opId: undefined }), "utf8").digest("hex") : "";
     if (mutating && opId) {
@@ -1294,6 +1523,10 @@ export class RoomSpace {
       case "tasks.release": return this.releaseTask(payload);
       case "tasks.sweep": return this.sweepTasks();
       case "tasks.submit": return this.submitTask(payload);
+      case "reviews.claim": return this.claimReview(payload);
+      case "reviews.create": return this.createReview(payload);
+      case "reviews.list": return this.listReviews(payload);
+      case "reviews.get": return this.getReview(payload);
       case "artifacts.store": return this.storeArtifact(payload);
       case "artifacts.read": return this.readArtifact(payload);
       case "tasks.get": return this.getTask(payload);
