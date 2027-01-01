@@ -388,6 +388,7 @@ private class OSnovaDeckTextToolbar(
     private val context: Context,
     private val onAddContext: ((String) -> Unit)?,
     private val onBranch: ((String) -> Unit)?,
+    private val onSelectionChanged: ((String?) -> Unit)? = null,
 ) : TextToolbar {
     private var actionMode: ActionMode? = null
     override var status: TextToolbarStatus = TextToolbarStatus.Hidden
@@ -414,6 +415,9 @@ private class OSnovaDeckTextToolbar(
     ) {
         status = TextToolbarStatus.Shown
         actionMode?.finish()
+        // Remember the selected fragment synchronously so the message-level
+        // "В контекст / Форк / Копировать" buttons act on the selection too.
+        onSelectionChanged?.invoke(captureSelected(onCopyRequested))
         val callback = object : ActionMode.Callback2() {
             override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
                 if (onCopyRequested != null && onAddContext != null) {
@@ -457,6 +461,7 @@ private class OSnovaDeckTextToolbar(
                 if (actionMode === mode) {
                     actionMode = null
                     status = TextToolbarStatus.Hidden
+                    onSelectionChanged?.invoke(null)
                 }
             }
 
@@ -471,6 +476,7 @@ private class OSnovaDeckTextToolbar(
         status = TextToolbarStatus.Hidden
         actionMode?.finish()
         actionMode = null
+        onSelectionChanged?.invoke(null)
     }
 }
 
@@ -488,6 +494,7 @@ internal fun ChatRow(
     val context = LocalContext.current
     val defaultToolbar = LocalTextToolbar.current
     val textItem = item as? ChatItem.Text
+    var selectedText by remember(textItem?.text) { mutableStateOf<String?>(null) }
     val customToolbar = remember(view, context, textItem?.text, textItem?.role, onAddContext, onBranch) {
         if (textItem != null && (onAddContext != null || onBranch != null)) {
             OSnovaDeckTextToolbar(
@@ -495,6 +502,7 @@ internal fun ChatRow(
                 context = context,
                 onAddContext = onAddContext?.let { cb -> { sel -> cb(sel, textItem.role) } },
                 onBranch = onBranch?.let { cb -> { sel -> cb(sel, textItem.text, textItem.role) } },
+                onSelectionChanged = { selectedText = it },
             )
         } else {
             defaultToolbar
@@ -512,22 +520,23 @@ internal fun ChatRow(
                 }
                 if (item.text.length > 8) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                        val chosen = selectedText?.takeIf(String::isNotBlank)
                         if (onAddContext != null) {
                             TextButton(
-                                onClick = { onAddContext(item.text.take(600), item.role) },
+                                onClick = { onAddContext((chosen ?: item.text).take(600), item.role) },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                 modifier = Modifier.height(26.dp),
                             ) { Text("В контекст", style = MaterialTheme.typography.labelSmall) }
                         }
                         if (onBranch != null) {
                             TextButton(
-                                onClick = { onBranch(item.text.take(600), item.text, item.role) },
+                                onClick = { onBranch((chosen ?: item.text).take(600), item.text, item.role) },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                 modifier = Modifier.height(26.dp),
                             ) { Text("Форк", style = MaterialTheme.typography.labelSmall) }
                         }
                         TextButton(
-                            onClick = { copyToClipboard(context, "Ответ", item.text) },
+                            onClick = { copyToClipboard(context, if (chosen != null) "Фрагмент" else "Ответ", chosen ?: item.text) },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             modifier = Modifier.height(26.dp),
                         ) { Text("Копировать", style = MaterialTheme.typography.labelSmall) }
