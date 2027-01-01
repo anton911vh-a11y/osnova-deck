@@ -1012,17 +1012,56 @@ export class RoomSpace {
         const passed = new Set(criteria.filter(criterion => criterion.status === "pass" || criterion.status === "n/a").map(criterion => String(criterion.id)));
         if (acceptance.some(criterion => !passed.has(String(criterion.id)))) throw new HostError("conflict", "Approved review must cover all acceptance criteria");
       }
+      const summary = typeof payload.summary === "string" ? payload.summary : "";
+      const checks = Array.isArray(payload.checks) ? payload.checks : [];
+      const rawOutputSha256 = typeof payload.rawOutputSha256 === "string" ? payload.rawOutputSha256 : null;
+      const reviewerKind = payload.reviewerKind === "human" ? "human" : "agent";
+      const reviewCore = {
+        taskId, reviewer, reviewerKind, assignmentId, taskVersion: assignment.taskVersion, resultVersion,
+        artifactChecksums: assignment.artifactChecksums ?? review.artifactChecksums ?? {},
+        bundleSha256: assignment.bundleSha256, verdict, summary, criteria, findings, checks,
+        rawOutputSha256, reason: typeof payload.reason === "string" ? payload.reason : null,
+        conflictOfInterest: payload.conflictOfInterest === true,
+      };
+      const reviewCoreSha256 = createHash("sha256").update(canonicalJson(reviewCore), "utf8").digest("hex");
+      const manifest = (await this.getManifest()).manifest;
+      let reviewReceipts: { runReceiptId?: string; startReceiptId?: string } = {};
+      if (manifest.features.capabilityAuth) {
+        const start = payload.startReceipt as SignedRunReceipt | undefined;
+        const finish = payload.runReceipt as SignedRunReceipt | undefined;
+        if (!start || typeof start !== "object" || !finish || typeof finish !== "object") {
+          throw new HostError("forbidden", "Signed start/finish review receipts are required");
+        }
+        const publicKey = await this.publicKeyFor(reviewer, finish.keyId);
+        if (!publicKey) throw new HostError("forbidden", "Unknown host key for review receipts");
+        for (const [label, receipt] of [["start", start], ["finish", finish]] as const) {
+          const invalid = verifyRunReceipt(receipt, publicKey);
+          if (invalid) throw new HostError("forbidden", label + " review receipt: " + invalid);
+          if (receipt.roomId !== this.roomId || receipt.taskId !== taskId) throw new HostError("forbidden", label + " review receipt room/task mismatch");
+          if (receipt.actorId !== reviewer) throw new HostError("forbidden", label + " review receipt actor mismatch");
+          if (receipt.purpose !== "review") throw new HostError("forbidden", label + " review receipt purpose mismatch");
+          if (receipt.promptSha256 !== String(assignment.promptSha256 ?? "")) throw new HostError("conflict", label + " review receipt prompt hash mismatch");
+          if (receipt.assignmentId !== assignmentId) throw new HostError("conflict", label + " review receipt assignment mismatch");
+          if (receipt.bundleSha256 !== assignment.bundleSha256) throw new HostError("conflict", label + " review receipt bundle hash mismatch");
+        }
+        if (start.phase !== "start" || finish.phase !== "finish") throw new HostError("forbidden", "Review receipt phase mismatch");
+        if (finish.startReceiptId !== start.receiptId) throw new HostError("conflict", "Finish review receipt is not linked to start receipt");
+        if (finish.resultSha256 !== reviewCoreSha256) throw new HostError("conflict", "Finish review receipt result hash mismatch");
+        if (finish.outputSha256 !== undefined && rawOutputSha256 !== null && finish.outputSha256 !== rawOutputSha256) throw new HostError("conflict", "Review receipt output hash mismatch");
+        if (finish.keyId !== start.keyId) throw new HostError("forbidden", "Review receipt key mismatch");
+        reviewReceipts = { runReceiptId: finish.receiptId, startReceiptId: start.receiptId };
+      }
       const index = await this.readReviewIndex(taskId);
       const reviewId = `rev-${taskId}-${String(index.reviews.length + 1).padStart(2, "0")}`;
       const now = Date.now();
       const storedReview: Record<string, unknown> = {
-        schemaVersion: 2, id: reviewId, taskId, reviewer, assignmentId, bundleSha256: assignment.bundleSha256,
-        createdAt: now, taskVersion: assignment.taskVersion, resultVersion,
+        schemaVersion: 2, id: reviewId, taskId, reviewer, reviewerKind, assignmentId, bundleSha256: assignment.bundleSha256,
+        createdAt: now, taskVersion: assignment.taskVersion, resultVersion, reviewCoreSha256,
         artifactChecksums: assignment.artifactChecksums ?? review.artifactChecksums ?? {},
-        verdict, summary: typeof payload.summary === "string" ? payload.summary : "",
-        criteria, findings, checks: Array.isArray(payload.checks) ? payload.checks : [],
-        rawOutputRef: payload.rawOutputRef ?? null, rawOutputSha256: payload.rawOutputSha256 ?? null,
-        ...(typeof payload.runReceiptId === "string" ? { runReceiptId: payload.runReceiptId } : {}),
+        verdict, summary, criteria, findings, checks,
+        rawOutputRef: payload.rawOutputRef ?? null, rawOutputSha256,
+        ...reviewReceipts,
+        ...(typeof payload.runReceiptId === "string" && !reviewReceipts.runReceiptId ? { runReceiptId: payload.runReceiptId } : {}),
         ...(typeof payload.reason === "string" ? { reason: payload.reason } : {}),
       };
       await mkdir(this.path("reviews", taskId), { recursive: true });

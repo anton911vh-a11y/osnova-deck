@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { RoomSpace } from "../src/roomSpace.ts";
-import { hashResultCore, loadOrCreateHostIdentity, newReceiptId, sha256Hex, signRunReceipt } from "../src/roomCrypto.ts";
+import { canonicalJson, hashResultCore, loadOrCreateHostIdentity, newReceiptId, sha256Hex, signRunReceipt } from "../src/roomCrypto.ts";
 
 let home: string;
 beforeEach(async () => {
@@ -418,4 +418,81 @@ it("requires signed start/finish receipts when capabilityAuth is enabled", async
   expect(submitted).toMatchObject({ ok: true, status: "done", resultVersion: 1, resultSha256 });
   const stored = JSON.parse(await readFile(join(home, "shared", "rooms", roomId, "tasks", `${id}.result.json`), "utf8"));
   expect(stored).toMatchObject({ runReceiptId: finishReceipt.receiptId, startReceiptId: startReceipt.receiptId, resultSha256 });
+});
+
+it("verifies signed review receipts when capabilityAuth is enabled", async () => {
+  const roomId = "room_signed_review";
+  const space = new RoomSpace(home, roomId);
+  await mkdir(join(home, "shared", "rooms", roomId), { recursive: true });
+  await writeFile(join(home, "shared", "rooms", roomId, "manifest.json"), JSON.stringify({
+    schemaVersion: 2, protocolMin: 2, roomId, version: 1, createdAt: Date.now(), updatedAt: Date.now(),
+    policy: { reviewMode: "required", allowSameHarnessReview: false, allowOwnerConflictOverride: false, requireSecondOwnerForConflictOverride: true },
+    features: { review: true, knowledgeVersions: false, dependencies: true, writeScopes: true, artifacts: true, capabilityAuth: true },
+    limits: { maxRounds: 2 },
+  }));
+  const identity = await loadOrCreateHostIdentity(home);
+  await space.syncKeys({ keys: [
+    { hostId: "h1", keyId: identity.keyId, publicKey: identity.publicKey, status: "active" },
+    { hostId: "h2", keyId: identity.keyId, publicKey: identity.publicKey, status: "active" },
+  ] });
+  const prompt = "Do signed review work";
+  const created = await space.createTask({ title: "Signed review", prompt, acceptance: ["delivered"] });
+  const id = created.taskId;
+  const claimed = await space.claimTask({ taskId: id, agentId: "agent:h1:author" });
+  const now = Date.now();
+  const promptSha = sha256Hex(prompt);
+  const taskStart = signRunReceipt(identity, {
+    receiptId: newReceiptId("start"), phase: "start", roomId, taskId: id, purpose: "task", hostId: "h1", agentId: "author",
+    actorId: "agent:h1:author", promptSha256: promptSha, issuedAt: now, expiresAt: now + 600_000,
+  });
+  const resultInput = {
+    taskId: id, summary: "delivered", origin: "agent", producedBy: "agent:h1:author", authors: ["agent:h1:author"],
+    version: 1, createdAt: 1760000000000, artifacts: [], baseTaskVersion: 1, workspaceFingerprint: "git:abc:tree:def",
+    changes: { mode: "none" }, checks: [], contextRefs: [], environment: { toolchains: {} }, model: "m",
+    openQuestions: [], reproducibility: { commands: [], environmentPinned: false },
+  };
+  const resultSha = hashResultCore(resultInput as Record<string, unknown>);
+  const taskFinish = signRunReceipt(identity, {
+    receiptId: newReceiptId("finish"), phase: "finish", startReceiptId: taskStart.receiptId, roomId, taskId: id, purpose: "task",
+    hostId: "h1", agentId: "author", actorId: "agent:h1:author", promptSha256: promptSha, resultSha256: resultSha,
+    issuedAt: now, expiresAt: now + 600_000,
+  });
+  await space.submitTask({ taskId: id, leaseId: String(claimed.lease?.id), result: resultInput, startReceipt: taskStart, runReceipt: taskFinish });
+  const reviewer = "agent:h2:reviewer";
+  const assigned = await space.claimReview({ taskId: id, reviewer });
+  const assignment = assigned.assignment as Record<string, unknown>;
+  const criteria = [{ id: "AC-1", status: "pass", evidence: "checked" }];
+  const reviewStart = signRunReceipt(identity, {
+    receiptId: newReceiptId("start"), phase: "start", roomId, taskId: id, purpose: "review", hostId: "h2", agentId: "reviewer",
+    actorId: reviewer, promptSha256: String(assignment.promptSha256), assignmentId: String(assignment.assignmentId),
+    bundleSha256: String(assignment.bundleSha256), taskVersion: Number(assignment.taskVersion), resultVersion: 1,
+    issuedAt: now, expiresAt: now + 600_000,
+  });
+  const reviewCore = {
+    taskId: id, reviewer, reviewerKind: "agent", assignmentId: String(assignment.assignmentId),
+    taskVersion: Number(assignment.taskVersion), resultVersion: 1, artifactChecksums: assignment.artifactChecksums ?? {},
+    bundleSha256: String(assignment.bundleSha256), verdict: "approved", summary: "looks good", criteria, findings: [],
+    checks: [], rawOutputSha256: null, reason: null, conflictOfInterest: false,
+  };
+  const reviewCoreSha = sha256Hex(canonicalJson(reviewCore));
+  const reviewFinishFields = {
+    receiptId: newReceiptId("finish"), phase: "finish" as const, startReceiptId: reviewStart.receiptId, roomId, taskId: id,
+    purpose: "review" as const, hostId: "h2", agentId: "reviewer", actorId: reviewer, promptSha256: String(assignment.promptSha256),
+    assignmentId: String(assignment.assignmentId), bundleSha256: String(assignment.bundleSha256),
+    taskVersion: Number(assignment.taskVersion), resultVersion: 1, resultSha256: reviewCoreSha,
+    issuedAt: now, expiresAt: now + 600_000,
+  };
+  const badFinish = signRunReceipt(identity, { ...reviewFinishFields, resultSha256: sha256Hex("tampered") });
+  await expect(space.createReview({
+    taskId: id, reviewer, assignmentId: String(assignment.assignmentId), verdict: "approved", summary: "looks good", criteria,
+    startReceipt: reviewStart, runReceipt: badFinish,
+  })).rejects.toMatchObject({ code: "conflict" });
+  const reviewFinish = signRunReceipt(identity, reviewFinishFields);
+  const approved = await space.createReview({
+    taskId: id, reviewer, assignmentId: String(assignment.assignmentId), verdict: "approved", summary: "looks good", criteria,
+    startReceipt: reviewStart, runReceipt: reviewFinish,
+  });
+  expect(approved).toMatchObject({ ok: true, status: "done", reviewState: "approved" });
+  const storedReview = await space.getReview({ taskId: id, reviewId: String((approved.review as Record<string, unknown>).id) });
+  expect(storedReview).toMatchObject({ runReceiptId: reviewFinish.receiptId, reviewCoreSha256: reviewCoreSha });
 });
