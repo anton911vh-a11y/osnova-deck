@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, shell, Tray } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, powerSaveBlocker, shell, Tray } from "electron";
 import { autoUpdater } from "electron-updater";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -29,6 +29,16 @@ let lastTraySignature = "";
 let pendingDeepLinks: string[] = [];
 let windowLoaded = false;
 let startInTray = false;
+let keepAwakeBlockerId: number | null = null;
+
+function applyKeepAwake(enabled: boolean): void {
+  if (enabled && keepAwakeBlockerId === null) {
+    keepAwakeBlockerId = powerSaveBlocker.start("prevent-app-suspension");
+  } else if (!enabled && keepAwakeBlockerId !== null) {
+    if (powerSaveBlocker.isStarted(keepAwakeBlockerId)) powerSaveBlocker.stop(keepAwakeBlockerId);
+    keepAwakeBlockerId = null;
+  }
+}
 
 function setupAutoUpdater(): void {
   if (!app.isPackaged) return;
@@ -306,6 +316,7 @@ function asSettingsInput(value: unknown): SettingsInput {
   const out: SettingsInput = {};
   if (typeof input.autoStart === "boolean") out.autoStart = input.autoStart;
   if (typeof input.minimizeToTray === "boolean") out.minimizeToTray = input.minimizeToTray;
+  if (typeof input.keepAwake === "boolean") out.keepAwake = input.keepAwake;
   return out;
 }
 
@@ -348,6 +359,10 @@ function registerIpc(): void {
     }
     if (settings.minimizeToTray !== undefined) {
       controller.setPrefs({ minimizeToTray: settings.minimizeToTray });
+    }
+    if (settings.keepAwake !== undefined) {
+      controller.setPrefs({ keepAwake: settings.keepAwake });
+      applyKeepAwake(settings.keepAwake);
     }
     return { ok: true };
   }));
@@ -486,6 +501,7 @@ if (!gotLock) {
     buildMenu();
     registerIpc();
     setupTray();
+    applyKeepAwake(controller.getPrefs().keepAwake);
     controller.tick();
     pushState(true);
     createWindow();
@@ -502,6 +518,13 @@ if (!gotLock) {
 
   app.on("window-all-closed", () => {
     // OSnova-deck Host stays alive in the tray until the user quits it explicitly.
+  });
+
+  app.on("will-quit", () => {
+    if (keepAwakeBlockerId !== null && powerSaveBlocker.isStarted(keepAwakeBlockerId)) {
+      powerSaveBlocker.stop(keepAwakeBlockerId);
+    }
+    keepAwakeBlockerId = null;
   });
 
   app.on("before-quit", event => {

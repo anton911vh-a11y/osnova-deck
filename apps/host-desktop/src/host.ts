@@ -10,7 +10,7 @@ import type {
   HostConfigView, PairInput, PairLink, QrPairingPollResult, QrPairingStartInput, QrPairingStartResult, TunnelState,
 } from "./shared.ts";
 
-const DEFAULT_PREFS: DesktopPrefs = { autoStart: false, minimizeToTray: true };
+const DEFAULT_PREFS: DesktopPrefs = { autoStart: false, minimizeToTray: true, keepAwake: true };
 
 interface HostConfigFile {
   relayUrl: string;
@@ -260,6 +260,7 @@ export class HostController {
     this.prefs = {
       autoStart: typeof raw.autoStart === "boolean" ? raw.autoStart : DEFAULT_PREFS.autoStart,
       minimizeToTray: typeof raw.minimizeToTray === "boolean" ? raw.minimizeToTray : DEFAULT_PREFS.minimizeToTray,
+      keepAwake: typeof raw.keepAwake === "boolean" ? raw.keepAwake : DEFAULT_PREFS.keepAwake,
     };
     this.prefsLoaded = true;
   }

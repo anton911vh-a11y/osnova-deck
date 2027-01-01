@@ -557,6 +557,8 @@ function renderSettings(current: DesktopState): void {
   if (document.activeElement !== auto) auto.checked = current.prefs.autoStart;
   const minimize = byId<HTMLInputElement>("pref-minimize");
   if (document.activeElement !== minimize) minimize.checked = current.prefs.minimizeToTray;
+  const awake = byId<HTMLInputElement>("pref-awake");
+  if (document.activeElement !== awake) awake.checked = current.prefs.keepAwake;
 
   setHtml(byId("settings-workspaces"), workspacesHtml(current, true));
 
@@ -923,6 +925,14 @@ function bindEvents(): void {
     const input = event.target as HTMLInputElement;
     const ok = await runMutation(() => api.updateSettings({ minimizeToTray: input.checked }));
     if (!ok && state) input.checked = state.prefs.minimizeToTray;
+  });
+  byId<HTMLInputElement>("pref-awake").addEventListener("change", async event => {
+    const input = event.target as HTMLInputElement;
+    const ok = await runMutation(
+      () => api.updateSettings({ keepAwake: input.checked }),
+      input.checked ? "Компьютер не будет засыпать, пока Host запущен" : "Обычный режим сна",
+    );
+    if (!ok && state) input.checked = state.prefs.keepAwake;
   });
 }
 

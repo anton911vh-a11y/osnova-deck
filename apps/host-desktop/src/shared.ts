@@ -35,6 +35,8 @@ export interface DaemonView {
 export interface DesktopPrefs {
   autoStart: boolean;
   minimizeToTray: boolean;
+  /** Prevent system suspension while the Host is running (screen may still sleep). */
+  keepAwake: boolean;
 }
 
 export interface PairLink {
@@ -74,6 +76,7 @@ export interface PairInput {
 export interface SettingsInput {
   autoStart?: boolean;
   minimizeToTray?: boolean;
+  keepAwake?: boolean;
 }
 
 export interface AccessResult {
