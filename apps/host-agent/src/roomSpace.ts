@@ -748,12 +748,19 @@ export class RoomSpace {
       if (snapshot && typeof snapshot.signature === "string" && snapshot.kind === "keys") {
         let relayPublicKey = optionalString(payload.relayPublicKey, "relayPublicKey");
         if (!relayPublicKey) {
-          const pin = await this.readJson<{ pinnedRelayKeyId?: string; relayPublicKey?: string }>(join(this.home, "relay-pin.json"));
+          const pin = await this.readJson<{
+            pinnedRelayKeyId?: string; relayPublicKey?: string; previousRelayKeyIds?: string[];
+            chain?: Array<{ relayKeyId: string; publicKey: string }>;
+          }>(join(this.home, "relay-pin.json"));
+          const snapshotKeyId = typeof snapshot.relayKeyId === "string" ? snapshot.relayKeyId : "";
           if (pin?.relayPublicKey) {
-            if (pin.pinnedRelayKeyId && snapshot.relayKeyId && pin.pinnedRelayKeyId !== snapshot.relayKeyId) {
-              throw new HostError("forbidden", "relay key mismatch");
+            if (!snapshotKeyId || pin.pinnedRelayKeyId === snapshotKeyId) {
+              relayPublicKey = pin.relayPublicKey;
+            } else {
+              const chained = pin.chain?.find(entry => entry.relayKeyId === snapshotKeyId);
+              if (chained && (pin.previousRelayKeyIds ?? []).includes(snapshotKeyId)) relayPublicKey = chained.publicKey;
+              else throw new HostError("forbidden", "relay key mismatch");
             }
-            relayPublicKey = pin.relayPublicKey;
           }
         }
         if (!relayPublicKey) throw new HostError("forbidden", "relayPublicKey required to verify key snapshot");

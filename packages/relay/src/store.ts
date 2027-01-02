@@ -29,6 +29,9 @@ export interface Host {
   members?: HostMember[];
   /** Per-room workspace binding anti-replay state (host→relay `bindings.sync`, design §18.4/§19.5). */
   bindings?: Record<string, HostBindingState>;
+  /** Ed25519 host key registered via pairing Proof-of-Possession (§16.1). */
+  keyId?: string;
+  publicKey?: string;
 }
 
 /** Relay-side per-room binding state with the monotonic revision (design §18.4). */

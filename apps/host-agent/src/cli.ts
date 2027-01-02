@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
 import { hostname, release } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -8,6 +9,7 @@ import { encodeQrMatrix } from "@osnova-deck/protocol/qr";
 import { discoverAgents, AgentRegistry } from "./agentRegistry.ts";
 import { osnovaDeckHome, defaultWorkspaces, loadConfig, readJson, removeConfig, saveConfig, type HostConfig } from "./config.ts";
 import { installService, uninstallService } from "./service.ts";
+import { loadOrCreateHostIdentity, sha256Hex, signHostPayload } from "./roomCrypto.ts";
 import { HostError, record, relayOrigin, string } from "./util.ts";
 
 export function detectPlatform(
@@ -149,7 +151,16 @@ async function pair(code: string, relay: string, name: string, home: string): Pr
   const relayUrl = relayOrigin(relay);
   const agents = (await discoverAgents()).map(({ info: { id, name, kind, version, capabilities } }) =>
     ({ id, name, kind, version, capabilities }));
-  const body: PairingClaimRequest = { code, host: { name, version: VERSION, platform: PLATFORM, agents } };
+  const identity = await loadOrCreateHostIdentity(home);
+  const nonce = randomUUID();
+  const hostPublicKey = identity.publicKey;
+  const proof = signHostPayload(identity, {
+    codeHash: sha256Hex(code), hostPublicKey, keyId: identity.keyId, nonce, hostName: name, platform: PLATFORM,
+  });
+  const body: PairingClaimRequest = {
+    code, host: { name, version: VERSION, platform: PLATFORM, agents },
+    keyId: identity.keyId, hostPublicKey, nonce, proof,
+  };
   let response: Response;
   try {
     response = await fetch(new URL("/v1/pairing/claim", relayUrl), {
@@ -164,6 +175,14 @@ async function pair(code: string, relay: string, name: string, home: string): Pr
     throw new HostError("bad-request", `Pairing failed (HTTP ${response.status})`);
   }
   const claim = record(await response.json());
+  if (typeof claim.relayKeyId === "string" && typeof claim.relayPublicKey === "string") {
+    const certificate = claim.hostCertificate && typeof claim.hostCertificate === "object" ? claim.hostCertificate as Record<string, unknown> : undefined;
+    writeFileSync(join(home, "relay-pin.json"), JSON.stringify({
+      pinnedRelayKeyId: claim.relayKeyId, relayPublicKey: claim.relayPublicKey, pinnedAt: Date.now(), minimumAcceptedVersion: 1,
+      previousRelayKeyIds: [], chain: [{ relayKeyId: claim.relayKeyId, publicKey: claim.relayPublicKey, signedByPrevious: null, signature: "" }],
+      ...(certificate ? { hostCertificate: certificate } : {}),
+    }, null, 2) + "\n", { mode: 0o600 });
+  }
   const config: HostConfig = {
     relayUrl, hostId: string(claim.hostId, "hostId"), hostToken: string(claim.hostToken, "hostToken"),
     hostName: name, version: VERSION, allowedWorkspaces: defaultWorkspaces(), agents: [], pairedAt: nowIso(),

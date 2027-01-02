@@ -22,7 +22,7 @@ import { proxyHeaders, proxyHttp, proxyWs } from "./proxy.ts";
 import { digest, equal, expires, isLive, Store, type Host, type HostBindingState, type StoredLeaderRun } from "./store.ts";
 import { LeaderEngine, type LeaderStartResult, type LeaderTaskSpec } from "./leader.ts";
 import { RelayLifecycle, type LeaderRunRecord } from "./lifecycle.ts";
-import { loadOrCreateRelayIdentity } from "./relayKeys.ts";
+import { createHostCertificate, loadOrCreateRelayKeyRing, verifyHostProof } from "./relayKeys.ts";
 import { pruneHostFromRoom, Rooms } from "./rooms.ts";
 import { Tasks } from "./tasks.ts";
 import { Tunnel } from "./tunnel.ts";
@@ -230,7 +230,7 @@ export async function createRelayServer(options: RelayOptions) {
   let origin = options.publicUrl ? publicOrigin(options.publicUrl) : undefined;
   const store = new Store(options.dataDir, options.secret);
   const lifecycle = new RelayLifecycle(join(options.dataDir, "relay-data"));
-  const relayIdentity = loadOrCreateRelayIdentity(options.dataDir);
+  const relayRing = loadOrCreateRelayKeyRing(options.dataDir);
   const tasks = new Tasks(store);
   const rooms = new Rooms(store, id => Boolean(tunnels.get(id)?.online));
   const limits = new RateLimits();
@@ -609,11 +609,25 @@ export async function createRelayServer(options: RelayOptions) {
     const code = field(body, "code", 32).trim().toUpperCase();
     const meta = asObject(body.host);
     const hostToken = randomBytes(32).toString("hex");
+    const hostName = field(meta, "name", 256).trim();
+    const hostPlatform = field(meta, "platform", 256);
+    const keyId = typeof body.keyId === "string" && body.keyId.trim() ? body.keyId.trim() : typeof meta.keyId === "string" ? meta.keyId : undefined;
+    const hostPublicKey = typeof body.hostPublicKey === "string" && body.hostPublicKey.trim() ? body.hostPublicKey.trim() : typeof meta.hostPublicKey === "string" ? meta.hostPublicKey : undefined;
+    const proof = typeof body.proof === "string" ? body.proof : undefined;
+    const nonce = typeof body.nonce === "string" ? body.nonce : undefined;
+    let certificate: ReturnType<typeof createHostCertificate> | undefined;
+    if (keyId || hostPublicKey || proof) {
+      if (!keyId || !hostPublicKey || !proof || !nonce) throw new ApiError(400, "bad-request", "PoP requires keyId, hostPublicKey, proof and nonce");
+      const ok = verifyHostProof(hostPublicKey, proof, { codeHash: digest(code), hostPublicKey, keyId, nonce, hostName, platform: hostPlatform });
+      if (!ok) throw new ApiError(403, "invalid-proof", "Host proof-of-possession verification failed");
+    }
     const hostInfo = {
-      id: randomId("h"), name: field(meta, "name", 256).trim(), platform: field(meta, "platform", 256),
+      id: randomId("h"), name: hostName, platform: hostPlatform,
       version: field(meta, "version", 128), agents: agents(meta.agents), hostTokenHash: digest(hostToken),
       pairedAt: nowIso(), lastSeen: null, multiUser: false, members: [] as HostMember[],
+      ...(keyId ? { keyId } : {}), ...(hostPublicKey ? { publicKey: hostPublicKey } : {}),
     };
+    if (keyId && hostPublicKey) certificate = createHostCertificate(relayRing.current, { hostId: hostInfo.id, keyId, hostPublicKey });
     const owner = store.update(data => {
       const pairing = data.pairingCodes.find(row => equal(row.code, digest(code)) && !row.used && isLive(row.expiresAt));
       if (!pairing) throw notFound();
@@ -622,7 +636,9 @@ export async function createRelayServer(options: RelayOptions) {
       return data.users.find(row => row.id === pairing.ownerId)!;
     });
     json(res, 200, { hostId: hostInfo.id, hostToken, publicUrl: origin!.origin,
-      owner: { id: owner.id, displayName: owner.displayName } });
+      owner: { id: owner.id, displayName: owner.displayName },
+      relayKeyId: relayRing.current.keyId, relayPublicKey: relayRing.current.publicKey,
+      ...(certificate ? { hostCertificate: certificate } : {}) });
   }
 
   async function startHostPairingSession(req: IncomingMessage, res: ServerResponse) {
@@ -1968,7 +1984,7 @@ export async function createRelayServer(options: RelayOptions) {
             tunnel.send({
               type: "hello-ok", publicUrl: origin!.origin, relayHost: origin!.host,
               uiMountBase: uiMountFor(host.id), serverTime: nowIso(),
-              relayKeyId: relayIdentity.keyId, relayPublicKey: relayIdentity.publicKey,
+              relayKeyId: relayRing.current.keyId, relayPublicKey: relayRing.current.publicKey, relayKeyChain: relayRing.chain,
             });
             log(`Host ${host.id} connected`);
             setImmediate(() => {

@@ -170,6 +170,11 @@ export interface PairingClaimRequest {
     version: string;
     agents: AgentInfoLite[];
   };
+  /** Ed25519 PoP key bootstrap (§16.1). */
+  keyId?: string;
+  hostPublicKey?: string;
+  nonce?: string;
+  proof?: string;
 }
 
 export interface PairingClaimResponse {
@@ -177,6 +182,19 @@ export interface PairingClaimResponse {
   hostToken: string;
   publicUrl: string;
   owner: { id: string; displayName: string };
+  relayKeyId?: string;
+  relayPublicKey?: string;
+  hostCertificate?: HostCertificate;
+}
+
+export interface HostCertificate {
+  hostId: string;
+  keyId: string;
+  hostPublicKey: string;
+  relayKeyId: string;
+  issuedAt: number;
+  expiresAt: number;
+  signature: string;
 }
 
 /* ------------------------------------------------------------------ */
@@ -792,6 +810,7 @@ export interface HelloOkFrame extends FrameBase {
   serverTime: IsoDate;
   relayKeyId?: string;
   relayPublicKey?: string;
+  relayKeyChain?: Array<{ relayKeyId: string; publicKey: string; signedByPrevious: string | null; signature: string; validFrom?: number; validUntil?: number }>;
   keysSnapshot?: SignedSnapshot<Record<string, unknown>>;
 }
 export interface PingFrame extends FrameBase { type: "ping"; t: number }
