@@ -1,6 +1,6 @@
 {
   "name": "@osnova-deck/host-desktop",
-  "version": "0.0.57",
+  "version": "0.0.58",
   "private": true,
   "description": "OSnova-deck Host — настольное приложение для компьютеров с AI-харнесами (macOS, Windows, Linux)",
   "author": "OSnova-deck",
@@ -23,7 +23,7 @@
     "electron-builder": "26.18.0"
   },
   "dependencies": {
-    "@osnova-deck/protocol": "0.0.57",
+    "@osnova-deck/protocol": "0.0.58",
     "electron-updater": "^6.8.11"
   }
 }

@@ -1,6 +1,6 @@
 # Единое пространство Harness: дизайн общей папки знаний, задач и координации агентов
 
-Статус: дизайн v13 (исправлен по ревью v1–v12; §19–§24 закрывают блокеры, существенные и minor-замечания, финальный вердикт независимого ревью — `approved`; нормативные артефакты — `docs/test-vectors/jcs-v1.json`, `docs/test-vectors/prompt-v5.json`, `docs/schemas/room-v8.json`). Целевая версия — v0.0.57+.
+Статус: дизайн v13 (исправлен по ревью v1–v12; §19–§24 закрывают блокеры, существенные и minor-замечания, финальный вердикт независимого ревью — `approved`; нормативные артефакты — `docs/test-vectors/jcs-v1.json`, `docs/test-vectors/prompt-v5.json`, `docs/schemas/room-v8.json`). Целевая версия — v0.0.58+.
 Основание: `apps/host-agent/src/roomSpace.ts` (и Rust-порт `rust/osnova-deck-host/src/room_space.rs`), `packages/relay/src/leader.ts`, `packages/relay/src/rooms.ts`, `packages/relay/src/server.ts`, `packages/protocol/src/index.ts`.
 
 > Ранний набросок `docs/shared-harness-space-review.md` (v0.0.40) использует глобальный корень `~/.osnova-deck/shared/` и прототипы, которых нет в текущей архитектуре. Актуальный корень — **`~/.osnova-deck/shared/rooms/<roomId>/`**. Дизайн эволюционирует уже реализованное комнатное пространство, а не создаёт параллельную систему.

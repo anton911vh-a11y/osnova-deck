@@ -1,6 +1,6 @@
 [package]
 name = "osnova-deck-host"
-version = "0.0.57"
+version = "0.0.58"
 edition = "2021"
 description = "Minimal Rust PoC for the OSnova-deck Host tunnel daemon"
 

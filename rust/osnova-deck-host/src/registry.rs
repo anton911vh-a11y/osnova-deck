@@ -443,7 +443,7 @@ mod tests {
             host_id: "h1".to_string(),
             host_token: "tok".to_string(),
             host_name: "Host".to_string(),
-            version: "0.0.57".to_string(),
+            version: "0.0.58".to_string(),
             allowed_workspaces: vec![tmp.to_string_lossy().to_string()],
             agents: vec![json!({
                 "id": "zcode",
