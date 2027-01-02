@@ -801,6 +801,11 @@ export interface HelloFrame extends FrameBase {
   hostId: string;
   version: string;
   host: HostInfo;
+  /** Ed25519 host signature over JCS{hostId, keyId, nonce, timestamp, hostInfo} (§16.1). */
+  keyId?: string;
+  timestamp?: number;
+  nonce?: string;
+  signature?: string;
 }
 export interface HelloOkFrame extends FrameBase {
   type: "hello-ok";
@@ -869,6 +874,8 @@ export interface CmdFrame extends FrameBase {
   id: string;
   cmd: string;
   payload?: unknown;
+  /** Optional relay-signed command envelope (§16.1). */
+  envelope?: CommandEnvelope;
 }
 export interface CmdResultFrame extends FrameBase {
   type: "cmd.result";

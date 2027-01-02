@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { verifyHostPayload } from "./roomCrypto.ts";
+import { canonicalJson, sha256Hex, verifyHostPayload } from "./roomCrypto.ts";
 
 export interface RelayChainEntry { relayKeyId: string; publicKey: string; signedByPrevious: string | null; signature: string; validFrom?: number; validUntil?: number }
 export interface RelayPin {
@@ -54,4 +54,29 @@ export function acceptHelloRelayKey(home: string, frame: { relayKeyId?: string; 
   if (entry.validUntil !== undefined && entry.validUntil < now) return;
   const previous = Array.from(new Set([...(existing.previousRelayKeyIds ?? []), existing.pinnedRelayKeyId]));
   writeFileSync(join(home, "relay-pin.json"), JSON.stringify(pinFor(frame.relayKeyId, frame.relayPublicKey, previous, existing.hostCertificate)) + "\n", { mode: 0o600 });
+}
+
+/** Verify a relay→host signed command envelope (Ed25519, pinned/previous relay key, TTL<=60s, nonce, payload hash). */
+export function verifyCommandEnvelope(
+  pin: RelayPin | undefined, env: unknown, payload: unknown, seenNonces: Map<string, number>, now = Date.now(),
+): boolean {
+  if (!pin) return true; // legacy host without a pinned relay key stays on the legacy path
+  if (!env || typeof env !== "object") return false;
+  const record = env as Record<string, unknown>;
+  if (typeof record.signature !== "string") return false;
+  const { signature, ...body } = record;
+  const keyId = typeof body.relayKeyId === "string" ? body.relayKeyId : "";
+  let publicKey: string | undefined;
+  if (keyId === pin.pinnedRelayKeyId) publicKey = pin.relayPublicKey;
+  else publicKey = pin.chain?.find(entry => entry.relayKeyId === keyId && (pin.previousRelayKeyIds ?? []).includes(keyId))?.publicKey;
+  if (!publicKey) return false;
+  if (!verifyHostPayload(publicKey, body, signature)) return false;
+  if (typeof body.issuedAt !== "number" || typeof body.expiresAt !== "number") return false;
+  if (body.expiresAt < now || body.issuedAt > now + 5_000 || body.expiresAt - body.issuedAt > 60_000) return false;
+  if (typeof body.payloadSha256 !== "string" || body.payloadSha256 !== sha256Hex(canonicalJson(payload ?? null))) return false;
+  const nonce = typeof body.nonce === "string" ? body.nonce : "";
+  if (!nonce || seenNonces.has(nonce)) return false;
+  seenNonces.set(nonce, body.expiresAt);
+  for (const [seen, expiry] of seenNonces) if (expiry < now) seenNonces.delete(seen);
+  return true;
 }

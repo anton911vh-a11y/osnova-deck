@@ -22,7 +22,7 @@ import { proxyHeaders, proxyHttp, proxyWs } from "./proxy.ts";
 import { digest, equal, expires, isLive, Store, type Host, type HostBindingState, type StoredLeaderRun } from "./store.ts";
 import { LeaderEngine, type LeaderStartResult, type LeaderTaskSpec } from "./leader.ts";
 import { RelayLifecycle, type LeaderRunRecord } from "./lifecycle.ts";
-import { createHostCertificate, loadOrCreateRelayKeyRing, verifyHostProof } from "./relayKeys.ts";
+import { canonicalJson, createHostCertificate, loadOrCreateRelayKeyRing, sha256Hex, signRelayPayload, verifyHostProof, verifyRelayPayload } from "./relayKeys.ts";
 import { pruneHostFromRoom, Rooms } from "./rooms.ts";
 import { Tasks } from "./tasks.ts";
 import { Tunnel } from "./tunnel.ts";
@@ -236,6 +236,7 @@ export async function createRelayServer(options: RelayOptions) {
   const limits = new RateLimits();
   const notifier = options.notifier ?? new Notifier();
   const tunnels = new Map<string, Tunnel>();
+  const helloNonces = new Map<string, number>();
   const tickets = new Map<string, UiTicket>();
   const uiRoutes = new Map<string, UiRoute>();
   const appSockets = new Map<WebSocket, string>();
@@ -393,6 +394,17 @@ export async function createRelayServer(options: RelayOptions) {
     const tunnel = connected(hostId);
     log(`Host ${hostId} command ${cmd}`);
     return tunnel.command(cmd, payload);
+  };
+  // Relay-signed command envelope (§16.1): Ed25519 over the canonical envelope body with payloadSha256/TTL/nonce.
+  const signTunnelCommand = (cmd: string, payload: unknown, id: string): Record<string, unknown> => {
+    const now = Date.now();
+    const roomId = payload && typeof payload === "object" && typeof (payload as { roomId?: unknown }).roomId === "string" ? String((payload as { roomId: string }).roomId) : "";
+    const body = {
+      commandId: id, roomId, actor: { kind: "service", id: "relay", role: "service", scopes: ["delegate_execution", "delegate_review"] },
+      issuedAt: now, expiresAt: now + 60_000, nonce: randomBytes(16).toString("hex"), consentEpoch: 0,
+      payloadSha256: sha256Hex(canonicalJson(payload ?? null)), relayKeyId: relayRing.current.keyId,
+    };
+    return { ...body, signature: signRelayPayload(relayRing.current, body) };
   };
   // Durable lifecycle mirror: keep `leader-runs.json` (stable runId/opIds) in sync with
   // the leader engine's active runs, and renew each active lease at TTL/3 (design §19.3/§21.4).
@@ -1971,6 +1983,17 @@ export async function createRelayServer(options: RelayOptions) {
             if (frame.hostId !== host.id || !store.snapshot.hosts.some(row => row.id === host.id)) {
               throw unauthorized();
             }
+            if (host.publicKey) {
+              const signed = frame as unknown as { keyId?: unknown; timestamp?: unknown; nonce?: unknown; signature?: unknown };
+              if (signed.keyId !== host.keyId || typeof signed.timestamp !== "number" || typeof signed.nonce !== "string" || typeof signed.signature !== "string") throw unauthorized();
+              if (Math.abs(Date.now() - signed.timestamp) > 5 * 60_000) throw unauthorized();
+              const body = { hostId: frame.hostId, keyId: signed.keyId, nonce: signed.nonce, timestamp: signed.timestamp, hostInfo: frame.host };
+              if (!verifyRelayPayload(host.publicKey, body, signed.signature)) throw unauthorized();
+              const nonceKey = host.id + ":" + signed.nonce;
+              if (helloNonces.has(nonceKey)) throw unauthorized();
+              helloNonces.set(nonceKey, Date.now() + 10 * 60_000);
+              if (helloNonces.size > 5000) for (const [key, exp] of helloNonces) if (exp < Date.now()) helloNonces.delete(key);
+            }
             const platform = field(hello, "platform", 256);
             const version = field(asObject(frame), "version", 128);
             const agentList = agents(hello.agents);
@@ -2008,7 +2031,9 @@ export async function createRelayServer(options: RelayOptions) {
             }
             for (const [key, route] of uiRoutes) if (route.tunnel === tunnel) uiRoutes.delete(key);
             for (const [key, ticket] of tickets) if (ticket.tunnel === tunnel) tickets.delete(key);
-          }, () => log(`Host ${host.id} sent a rejected tunnel frame`, true));
+          }, () => log(`Host ${host.id} sent a rejected tunnel frame`, true), {
+            signCommand: (cmd, payload, id) => signTunnelCommand(cmd, payload, id),
+          });
         });
         return;
       }

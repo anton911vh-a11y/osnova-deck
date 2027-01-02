@@ -30,6 +30,7 @@ export class Tunnel {
   private lastActivity = Date.now();
   private connectedAt = Date.now();
   private timedOut = false;
+  private signCommand?: (cmd: string, payload: unknown, id: string) => Record<string, unknown> | undefined;
   private heartbeat: NodeJS.Timeout;
   private helloTimeout: NodeJS.Timeout;
   lastSeen = new Date().toISOString();
@@ -40,10 +41,11 @@ export class Tunnel {
     onEvent: (frame: EventFrame) => void,
     onClose: (info: TunnelCloseInfo) => void,
     onError: (error: unknown) => void,
-    options: { heartbeatMs?: number; idleTimeoutMs?: number } = {},
+    options: { heartbeatMs?: number; idleTimeoutMs?: number; signCommand?: (cmd: string, payload: unknown, id: string) => Record<string, unknown> | undefined } = {},
   ) {
     const heartbeatMs = options.heartbeatMs ?? 25_000;
     const idleTimeoutMs = options.idleTimeoutMs ?? 90_000;
+    this.signCommand = options.signCommand;
     const touch = () => {
       this.lastActivity = Date.now();
       this.lastSeen = new Date().toISOString();
@@ -148,7 +150,8 @@ export class Tunnel {
         reject(new ApiError(details?.code === "agent-not-running" ? 409 : 502, "agent-error",
           details?.message || "Host command failed", details));
       });
-      this.send({ type: "cmd", id, cmd, payload }, error => {
+      const envelope = this.signCommand?.(cmd, payload, id);
+      this.send({ type: "cmd", id, cmd, payload, ...(envelope ? { envelope: envelope as never } : {}) }, error => {
         if (error) {
           finish();
           reject(offline());

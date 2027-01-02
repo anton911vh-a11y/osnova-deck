@@ -7,6 +7,7 @@ import { AcpManager } from "./acpManager.ts";
 import { AutoContinueManager } from "./chats/autoContinue.ts";
 import { AgentRegistry } from "./agentRegistry.ts";
 import { RoomSpace } from "./roomSpace.ts";
+import { loadOrCreateHostIdentity } from "./roomCrypto.ts";
 import { bootstrapAntigravity } from "./antigravityAgent.ts";
 import { cli, daemonStatusPath, isAlive, PLATFORM } from "./cli.ts";
 import { loadConfig, saveConfig, writeJson, type HostConfig } from "./config.ts";
@@ -97,6 +98,7 @@ async function run(config: HostConfig, home: string): Promise<void> {
     });
     acp.setAutoContinue(autoContinue);
     autoContinue.restore();
+    const hostIdentity = await loadOrCreateHostIdentity(home);
     const tunnel = new Tunnel(config, {
       info,
       frame: handle,
@@ -107,7 +109,7 @@ async function run(config: HostConfig, home: string): Promise<void> {
       },
       disconnect: () => acp.disconnect(),
       isPortAllowed: port => allowedUiPorts.has(port),
-    }, logger);
+    }, logger, { identity: hostIdentity });
 
     function info(): HostInfo {
       return {

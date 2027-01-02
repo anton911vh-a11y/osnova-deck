@@ -1,10 +1,12 @@
 import WebSocket from "ws";
+import { randomUUID } from "node:crypto";
 import {
   CONTRACT_VERSION, HOST_ID_HEADER, VERSION_HEADER, isTunnelFrame, uiMountFor, type HostInfo, type TunnelFrame,
 } from "@osnova-deck/protocol";
 import type { Logger } from "@osnova-deck/acp-bridge";
 import { osnovaDeckHome, type HostConfig } from "./config.ts";
-import { acceptHelloRelayKey } from "./relayPin.ts";
+import { acceptHelloRelayKey, readRelayPin, verifyCommandEnvelope as verifyRelayCommandEnvelope } from "./relayPin.ts";
+import { signHostPayload, type HostIdentity } from "./roomCrypto.ts";
 import type { UiRoute } from "./dshAgent.ts";
 import { LocalProxy, type SendFrame } from "./localProxy.ts";
 import { relayOrigin } from "./util.ts";
@@ -28,15 +30,18 @@ export class Tunnel {
 
   private readonly heartbeatMs: number;
   private readonly idleTimeoutMs: number;
+  private readonly identity?: HostIdentity;
+  private readonly seenNonces = new Map<string, number>();
 
   constructor(
     private readonly config: HostConfig,
     private readonly handlers: TunnelHandlers,
     private readonly logger?: Logger,
-    options: { heartbeatMs?: number; idleTimeoutMs?: number } = {},
+    options: { heartbeatMs?: number; idleTimeoutMs?: number; identity?: HostIdentity } = {},
   ) {
     this.heartbeatMs = options.heartbeatMs ?? 25_000;
     this.idleTimeoutMs = options.idleTimeoutMs ?? 90_000;
+    this.identity = options.identity;
   }
 
   start(): void {
@@ -65,6 +70,11 @@ export class Tunnel {
       return;
     }
     socket.send(JSON.stringify(frame), error => { if (error) socket.terminate(); });
+  }
+
+  /** Verify the relay-signed command envelope (§16.1). Legacy hosts without a pin remain on the legacy path. */
+  private verifyCommandEnvelope(frame: { payload?: unknown; envelope?: unknown }): boolean {
+    return verifyRelayCommandEnvelope(readRelayPin(osnovaDeckHome()), frame.envelope, frame.payload, this.seenNonces);
   }
 
   private connect(): void {
@@ -96,7 +106,16 @@ export class Tunnel {
         return;
       }
       lastActivity = Date.now();
-      send({ type: "hello", hostId: this.config.hostId, version: this.config.version, host: this.handlers.info() });
+      const helloInfo = this.handlers.info();
+      if (this.identity) {
+        const timestamp = Date.now();
+        const nonce = randomUUID();
+        const keyId = this.identity.keyId;
+        const signature = signHostPayload(this.identity, { hostId: this.config.hostId, keyId, nonce, timestamp, hostInfo: helloInfo });
+        send({ type: "hello", hostId: this.config.hostId, version: this.config.version, host: helloInfo, keyId, nonce, timestamp, signature });
+      } else {
+        send({ type: "hello", hostId: this.config.hostId, version: this.config.version, host: helloInfo });
+      }
       localHeartbeat = setInterval(() => {
         if (this.stopped || this.socket !== socket) {
           clearInterval(localHeartbeat);
@@ -138,6 +157,14 @@ export class Tunnel {
           }
           case "ping":
             send({ type: "pong", t: frame.t });
+            break;
+          case "cmd":
+            if (!route) break;
+            if (!this.verifyCommandEnvelope(frame)) {
+              this.logger?.warn("Rejected relay command with invalid envelope");
+              break;
+            }
+            void Promise.resolve(this.handlers.frame(frame, send, route)).catch(() => this.logger?.warn("Tunnel frame handler failed"));
             break;
           case "http.open": case "http.data": case "http.end": case "http.abort":
           case "ws.open": case "ws.frame": case "ws.close":
