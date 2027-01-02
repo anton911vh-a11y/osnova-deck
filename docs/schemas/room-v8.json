@@ -1,0 +1,367 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OSnova-deck shared Harness space v8 normative schemas",
+  "definitions": {
+    "SignedSnapshot": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["schemaVersion", "kind", "relayKeyId", "issuedAt", "expiresAt", "payload", "signature"],
+          "properties": {
+            "schemaVersion": { "const": 1 },
+            "kind": { "const": "keys" },
+            "relayKeyId": { "type": "string" },
+            "issuedAt": { "type": "integer" },
+            "expiresAt": { "type": "integer" },
+            "payload": {
+              "type": "object",
+              "required": ["schemaVersion", "generatedAt", "relayKeyId", "previousRelayKeyIds", "keys"],
+              "properties": {
+                "schemaVersion": { "type": "integer" },
+                "generatedAt": { "type": "integer" },
+                "relayKeyId": { "type": "string" },
+                "previousRelayKeyIds": { "type": "array", "items": { "type": "string" } },
+                "keys": { "type": "array", "items": { "type": "object", "required": ["hostId", "keyId", "algorithm", "publicKey", "validFrom", "validUntil", "status"], "properties": { "hostId": { "type": "string" }, "keyId": { "type": "string" }, "algorithm": { "const": "ed25519" }, "publicKey": { "type": "string" }, "validFrom": { "type": "integer" }, "validUntil": { "type": "integer" }, "status": { "enum": ["active", "retired", "revoked"] } }, "additionalProperties": false } }
+              },
+              "additionalProperties": false
+            },
+            "signature": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["schemaVersion", "kind", "relayKeyId", "issuedAt", "expiresAt", "payload", "signature"],
+          "properties": {
+            "schemaVersion": { "const": 1 },
+            "kind": { "const": "access" },
+            "relayKeyId": { "type": "string" },
+            "issuedAt": { "type": "integer" },
+            "expiresAt": { "type": "integer" },
+            "payload": {
+              "type": "object",
+              "required": ["schemaVersion", "roomId", "consentEpoch", "generatedAt", "snapshotHash", "hosts", "roles"],
+              "properties": {
+                "schemaVersion": { "type": "integer" },
+                "roomId": { "type": "string" },
+                "consentEpoch": { "type": "integer" },
+                "generatedAt": { "type": "integer" },
+                "snapshotHash": { "type": "string" },
+                "hosts": { "type": "object", "additionalProperties": { "type": "object", "required": ["ownerId", "consented", "revokedAt"], "properties": { "ownerId": { "type": "string" }, "consented": { "type": "boolean" }, "revokedAt": { "type": ["integer", "null"] } }, "additionalProperties": false } },
+                "roles": { "type": "object", "additionalProperties": { "type": "string" } }
+              },
+              "additionalProperties": false
+            },
+            "signature": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["schemaVersion", "kind", "relayKeyId", "issuedAt", "expiresAt", "payload", "signature"],
+          "properties": {
+            "schemaVersion": { "const": 1 },
+            "kind": { "const": "bindings" },
+            "relayKeyId": { "type": "string" },
+            "issuedAt": { "type": "integer" },
+            "expiresAt": { "type": "integer" },
+            "payload": {
+              "type": "object",
+              "required": ["schemaVersion", "roomId", "generatedAt", "lastRevision", "bindings"],
+              "properties": {
+                "schemaVersion": { "type": "integer" },
+                "roomId": { "type": "string" },
+                "generatedAt": { "type": "integer" },
+                "lastRevision": { "type": "integer" },
+                "bindings": { "type": "array", "items": { "type": "object", "required": ["hostId", "revision", "access", "canRunTests", "gitCommit", "dirtyDigest", "bindingFingerprint"], "properties": { "hostId": { "type": "string" }, "revision": { "type": "integer" }, "access": { "enum": ["readwrite", "readonly", "none"] }, "canRunTests": { "type": "boolean" }, "gitCommit": { "type": "string" }, "dirtyDigest": { "type": "string" }, "bindingFingerprint": { "type": "string" } }, "additionalProperties": false } }
+              },
+              "additionalProperties": false
+            },
+            "signature": { "type": "string" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "HostSignedBindingsSync": {
+      "type": "object",
+      "required": ["schemaVersion", "kind", "hostId", "keyId", "revision", "issuedAt", "expiresAt", "nonce", "payload", "signature"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "kind": { "const": "bindings.sync" },
+        "hostId": { "type": "string" },
+        "keyId": { "type": "string" },
+        "revision": { "type": "integer", "minimum": 1 },
+        "issuedAt": { "type": "integer" },
+        "expiresAt": { "type": "integer" },
+        "nonce": { "type": "string" },
+        "payload": { "type": "object", "description": "{revision, roomId, access, canRunTests, gitCommit, dirtyDigest, bindingFingerprint, removed?}" },
+        "signature": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "RunReceipt": {
+      "type": "object",
+      "required": ["schemaVersion", "receiptId", "phase", "roomId", "taskId", "purpose", "hostId", "agentId", "actorId", "grantId", "leaseId", "promptSha256", "issuedAt", "expiresAt", "nonce", "keyId", "signature"],
+      "properties": {
+        "schemaVersion": { "const": "receipt.v1" },
+        "receiptId": { "type": "string" },
+        "phase": { "enum": ["start", "finish"] },
+        "startReceiptId": { "type": ["string", "null"] },
+        "roomId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "purpose": { "enum": ["task", "review"] },
+        "hostId": { "type": "string" },
+        "agentId": { "type": "string" },
+        "actorId": { "type": "string" },
+        "grantId": { "type": "string" },
+        "leaseId": { "type": "string" },
+        "assignmentId": { "type": ["string", "null"] },
+        "bundleSha256": { "type": ["string", "null"] },
+        "taskVersion": { "type": ["integer", "null"] },
+        "resultVersion": { "type": ["integer", "null"] },
+        "promptSha256": { "type": "string" },
+        "coreType": { "enum": [null, "result", "review"] },
+        "resultSha256": { "type": ["string", "null"] },
+        "outputSha256": { "type": ["string", "null"] },
+        "artifactChecksums": { "type": ["object", "null"] },
+        "rawOutputSha256": { "type": ["string", "null"] },
+        "issuedAt": { "type": "integer" },
+        "expiresAt": { "type": "integer" },
+        "nonce": { "type": "string" },
+        "keyId": { "type": "string" },
+        "signature": { "type": "string" }
+      },
+      "allOf": [
+        { "if": { "properties": { "phase": { "const": "start" } }, "required": ["phase"] }, "then": { "properties": { "coreType": { "type": "null" }, "resultSha256": { "type": "null" }, "outputSha256": { "type": "null" }, "rawOutputSha256": { "type": "null" }, "artifactChecksums": { "type": "null" }, "startReceiptId": { "type": "null" } } } },
+        { "if": { "properties": { "phase": { "const": "finish" } }, "required": ["phase"] }, "then": { "required": ["coreType", "resultSha256", "artifactChecksums", "startReceiptId"], "properties": { "coreType": { "enum": ["result", "review"] }, "resultSha256": { "type": "string" }, "artifactChecksums": { "type": "object" }, "startReceiptId": { "type": "string" } } } },
+        { "if": { "properties": { "purpose": { "const": "review" }, "phase": { "const": "start" } }, "required": ["purpose", "phase"] }, "then": { "required": ["assignmentId", "bundleSha256", "taskVersion", "resultVersion"], "properties": { "assignmentId": { "type": "string" }, "bundleSha256": { "type": "string" }, "taskVersion": { "type": "integer" }, "resultVersion": { "type": "integer" } } } },
+        { "if": { "properties": { "purpose": { "const": "task" }, "phase": { "const": "finish" } }, "required": ["purpose", "phase"] }, "then": { "required": ["outputSha256", "rawOutputSha256"], "properties": { "coreType": { "const": "result" }, "outputSha256": { "type": "string" }, "rawOutputSha256": { "type": ["string", "null"] } } } },
+        { "if": { "properties": { "purpose": { "const": "review" }, "phase": { "const": "finish" } }, "required": ["purpose", "phase"] }, "then": { "required": ["assignmentId", "outputSha256", "rawOutputSha256", "bundleSha256", "taskVersion", "resultVersion"], "properties": { "coreType": { "const": "review" }, "outputSha256": { "type": "string" }, "rawOutputSha256": { "type": "string" }, "assignmentId": { "type": "string" }, "bundleSha256": { "type": "string" }, "taskVersion": { "type": "integer" }, "resultVersion": { "type": "integer" } } } }
+      ],
+      "additionalProperties": false
+    },
+    "ExecutionGrant": {
+      "type": "object",
+      "required": ["schemaVersion", "kind", "grantId", "roomId", "taskId", "leaseId", "actorId", "hostId", "agentId", "promptSha256", "issuedAt", "expiresAt", "nonce", "keyId", "signature"],
+      "properties": {
+        "schemaVersion": { "const": "grant.v1" },
+        "kind": { "const": "execution" },
+        "grantId": { "type": "string" },
+        "roomId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "leaseId": { "type": "string" },
+        "actorId": { "type": "string" },
+        "hostId": { "type": "string" },
+        "agentId": { "type": "string" },
+        "promptSha256": { "type": "string" },
+        "issuedAt": { "type": "integer" },
+        "expiresAt": { "type": "integer" },
+        "nonce": { "type": "string" },
+        "keyId": { "type": "string" },
+        "signature": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "CommandEnvelope": {
+      "type": "object",
+      "required": ["actor", "commandId", "consentEpoch", "expiresAt", "issuedAt", "nonce", "payloadSha256", "relayKeyId", "roomId", "signature"],
+      "properties": {
+        "actor": { "type": "object", "required": ["id", "kind", "role", "scopes"], "properties": { "id": { "type": "string" }, "kind": { "enum": ["user", "host", "agent", "service"] }, "role": { "type": "string" }, "scopes": { "type": "array", "items": { "type": "string" } }, "userId": { "type": ["string", "null"] } }, "additionalProperties": false },
+        "commandId": { "type": "string" },
+        "consentEpoch": { "type": "integer" },
+        "expiresAt": { "type": "integer" },
+        "issuedAt": { "type": "integer" },
+        "nonce": { "type": "string" },
+        "payloadSha256": { "type": "string" },
+        "relayKeyId": { "type": "string" },
+        "roomId": { "type": "string" },
+        "signature": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "ReviewGrant": {
+      "type": "object",
+      "required": ["schemaVersion", "kind", "grantId", "roomId", "taskId", "leaseId", "assignmentId", "actorId", "hostId", "agentId", "reviewer", "reviewerHostId", "bundleRef", "bundleParts", "bundleSha256", "promptSha256", "taskVersion", "resultVersion", "artifactChecksums", "issuedAt", "expiresAt", "nonce", "keyId", "signature"],
+      "properties": {
+        "schemaVersion": { "const": "grant.v1" },
+        "kind": { "const": "review" },
+        "grantId": { "type": "string" },
+        "roomId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "leaseId": { "type": "string" },
+        "assignmentId": { "type": "string" },
+        "actorId": { "type": "string" },
+        "hostId": { "type": "string" },
+        "agentId": { "type": "string" },
+        "reviewer": { "type": "string" },
+        "reviewerHostId": { "type": "string" },
+        "bundleRef": { "type": "string" },
+        "bundleParts": { "type": "array", "items": { "type": "string" } },
+        "bundleSha256": { "type": "string" },
+        "promptSha256": { "type": "string" },
+        "taskVersion": { "type": "integer" },
+        "resultVersion": { "type": "integer" },
+        "artifactChecksums": { "type": "object" },
+        "issuedAt": { "type": "integer" },
+        "expiresAt": { "type": "integer" },
+        "nonce": { "type": "string" },
+        "keyId": { "type": "string" },
+        "signature": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "Assignment": {
+      "type": "object",
+      "required": ["assignmentId", "taskId", "round", "resultVersion", "taskVersion", "reviewer", "reviewerHostId", "artifactChecksums", "bundleRef", "bundleParts", "bundleSha256", "promptSha256", "reviewLease", "nonce", "issuedAt", "expiresAt", "status"],
+      "properties": {
+        "assignmentId": { "type": "string" },
+        "taskId": { "type": "string" },
+        "round": { "type": "integer" },
+        "resultVersion": { "type": "integer" },
+        "taskVersion": { "type": "integer" },
+        "reviewer": { "type": "string" },
+        "reviewerHostId": { "type": "string" },
+        "artifactChecksums": { "type": "object" },
+        "bundleRef": { "type": "string" },
+        "bundleParts": { "type": "array", "items": { "type": "string" } },
+        "bundleSha256": { "type": "string" },
+        "promptSha256": { "type": "string" },
+        "reviewLease": { "type": "object" },
+        "nonce": { "type": "string" },
+        "issuedAt": { "type": "integer" },
+        "expiresAt": { "type": "integer" },
+        "status": { "enum": ["active", "used", "expired", "revoked"] }
+      },
+      "additionalProperties": false
+    },
+    "ApprovalRequest": {
+      "type": "object",
+      "required": ["requestId", "roomId", "scope", "payloadHash", "requesterId", "createdAt", "expiresAt", "status"],
+      "properties": {
+        "requestId": { "type": "string", "pattern": "^apreq-" },
+        "roomId": { "type": "string" },
+        "scope": { "enum": ["policy", "override_review", "override_resolve"] },
+        "payloadHash": { "type": "string" },
+        "requesterId": { "type": "string" },
+        "taskId": { "type": ["string", "null"] },
+        "taskVersion": { "type": ["integer", "null"] },
+        "assignmentId": { "type": ["string", "null"] },
+        "baseManifestVersion": { "type": ["integer", "null"] },
+        "createdAt": { "type": "integer" },
+        "expiresAt": { "type": "integer" },
+        "status": { "enum": ["pending", "approved", "used", "expired", "cancelled"] },
+        "approvalId": { "type": "string", "description": "absent for pending; returned only by approvals.grant" }
+      },
+      "allOf": [
+        { "if": { "properties": { "status": { "const": "pending" } }, "required": ["status"] }, "then": { "not": { "required": ["approvalId"] } } }
+      ],
+      "additionalProperties": false
+    },
+    "ApprovalGrant": {
+      "type": "object",
+      "required": ["approvalId", "requestId", "requesterId", "approverId", "scope", "roomId", "payloadHash", "grantedAt", "expiresAt", "usedAt", "status"],
+      "properties": {
+        "approvalId": { "type": "string" },
+        "requestId": { "type": "string" },
+        "requesterId": { "type": "string" },
+        "approverId": { "type": "string" },
+        "scope": { "enum": ["policy", "override_review", "override_resolve"] },
+        "roomId": { "type": "string" },
+        "taskId": { "type": ["string", "null"] },
+        "targetManifestVersion": { "type": ["integer", "null"] },
+        "targetTaskVersion": { "type": ["integer", "null"] },
+        "payloadHash": { "type": "string" },
+        "grantedAt": { "type": "integer" },
+        "expiresAt": { "type": "integer" },
+        "usedAt": { "type": ["integer", "null"] },
+        "status": { "enum": ["approved", "used", "expired", "revoked"] }
+      },
+      "additionalProperties": false
+    },
+    "RoomStreamEventV2": {
+      "type": "object",
+      "required": ["protocol", "type", "roomId", "at", "eventId", "seq"],
+      "properties": {
+        "protocol": { "const": 2 },
+        "type": { "type": "string", "description": "Canonical §8.6/§18.6 events include task.created, task.updated, task.review_requested, review.completed, review.completed_advisory, knowledge.created, knowledge.updated, message.created, member.updated, room.updated, approval.requested, approval.granted, approval.used, binding.updated, review.reviewer_unavailable, review.advisory_timeout; type enum is intentionally open for forward-compatible canonical task.*/review.*/knowledge.* events." },
+        "roomId": { "type": "string" },
+        "at": { "type": "string" },
+        "eventId": { "type": "string" },
+        "seq": { "type": "integer" },
+        "taskId": { "type": ["string", "null"] },
+        "detail": { "type": "object" },
+        "legacy": { "type": "boolean", "description": "true only for legacy-read alias message.posted -> message.created" }
+      },
+      "allOf": [
+        { "if": { "properties": { "legacy": { "const": true } }, "required": ["legacy"] }, "then": { "required": ["type"], "properties": { "type": { "const": "message.created" } } } }
+      ],
+      "additionalProperties": false
+    },
+    "Manifest": {
+      "type": "object",
+      "required": ["schemaVersion", "manifestVersion", "policyVersion", "policy", "features", "limits"],
+      "properties": {
+        "schemaVersion": { "type": "integer" },
+        "version": { "type": "integer" },
+        "manifestVersion": { "type": "integer" },
+        "policyVersion": { "type": "integer" },
+        "updatedBy": { "type": ["string", "null"] },
+        "updatedAt": { "type": "integer" },
+        "createdAt": { "type": "integer" },
+        "protocolMin": { "type": "integer" },
+        "roomId": { "type": "string" },
+        "policy": {
+          "type": "object",
+          "required": ["allowOwnerConflictOverride", "allowSameHarnessReview", "requireSecondOwnerForConflictOverride", "reviewMode"],
+          "properties": {
+            "allowOwnerConflictOverride": { "type": "boolean" },
+            "allowSameHarnessReview": { "type": "boolean" },
+            "requireSecondOwnerForConflictOverride": { "type": "boolean" },
+            "reviewMode": { "enum": ["off", "advisory", "required"] }
+          },
+          "additionalProperties": false
+        },
+        "features": {
+          "type": "object",
+          "required": ["artifacts", "capabilityAuth", "dependencies", "knowledgeVersions", "review", "writeScopes"],
+          "properties": {
+            "artifacts": { "type": "boolean" },
+            "capabilityAuth": { "type": "boolean" },
+            "dependencies": { "type": "boolean" },
+            "knowledgeVersions": { "type": "boolean" },
+            "review": { "type": "boolean" },
+            "writeScopes": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        },
+        "limits": {
+          "type": "object",
+          "required": ["maxKnowledgeChars", "maxKnowledgeBytes", "maxTaskPromptChars", "maxReviewPromptChars", "maxReviewPackageBytes", "maxBundleBytes", "maxArtifactParts", "maxRawBytes", "maxReportBytes", "maxLogBytes", "maxDiffBytes", "maxArtifactBytes", "maxReviewOutputChars", "maxSummaryChars", "maxLogChars", "maxAcceptanceCriteria", "maxRounds", "maxSubtaskCount"],
+          "properties": {
+            "maxKnowledgeChars": { "type": "integer", "minimum": 1 },
+            "maxKnowledgeBytes": { "type": "integer", "minimum": 1 },
+            "maxTaskPromptChars": { "type": "integer", "minimum": 1 },
+            "maxReviewPromptChars": { "type": "integer", "minimum": 1 },
+            "maxReviewPackageBytes": { "type": "integer", "minimum": 1 },
+            "maxBundleBytes": { "type": "integer", "minimum": 1 },
+            "maxArtifactParts": { "type": "integer", "minimum": 1, "maximum": 4 },
+            "maxRawBytes": { "type": "integer", "minimum": 1 },
+            "maxReportBytes": { "type": "integer", "minimum": 1 },
+            "maxLogBytes": { "type": "integer", "minimum": 1 },
+            "maxDiffBytes": { "type": "integer", "minimum": 1 },
+            "maxArtifactBytes": { "type": "integer", "minimum": 1 },
+            "maxReviewOutputChars": { "type": "integer", "minimum": 1 },
+            "maxSummaryChars": { "type": "integer", "minimum": 1 },
+            "maxLogChars": { "type": "integer", "minimum": 1 },
+            "maxAcceptanceCriteria": { "type": "integer", "minimum": 1 },
+            "maxRounds": { "type": "integer", "minimum": 1 },
+            "maxSubtaskCount": { "type": "integer", "minimum": 1 }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
