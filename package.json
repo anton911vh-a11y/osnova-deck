@@ -1,7 +1,7 @@
 {
   "name": "osnova-deck",
   "private": true,
-  "version": "0.0.56",
+  "version": "0.0.57",
   "type": "module",
   "description": "Android remote control for DeepSeek Harness, Antigravity and CLI agents",
   "engines": {

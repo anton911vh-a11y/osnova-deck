@@ -1,6 +1,6 @@
 {
   "name": "@osnova-deck/host-agent",
-  "version": "0.0.56",
+  "version": "0.0.57",
   "private": true,
   "type": "module",
   "bin": {
@@ -8,8 +8,8 @@
   },
   "main": "./src/main.ts",
   "dependencies": {
-    "@osnova-deck/acp-bridge": "0.0.56",
-    "@osnova-deck/protocol": "0.0.56",
+    "@osnova-deck/acp-bridge": "0.0.57",
+    "@osnova-deck/protocol": "0.0.57",
     "ws": "^8.18.0"
   },
   "scripts": {
