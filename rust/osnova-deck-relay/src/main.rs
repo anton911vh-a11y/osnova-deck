@@ -3485,7 +3485,7 @@ mod tests {
         let code_v: Value = serde_json::from_slice(&axum::body::to_bytes(code_r.into_body(), 65536).await.unwrap()).unwrap();
         let claim_r = app.clone().oneshot(Request::builder().method("POST").uri("/v1/pairing/claim")
             .header("content-type", "application/json")
-            .body(Body::from(json!({"code": code_v["code"], "host": {"name":"PC","platform":"linux","version":"0.0.55","agents":[]}}).to_string())).unwrap()).await.unwrap();
+            .body(Body::from(json!({"code": code_v["code"], "host": {"name":"PC","platform":"linux","version":"0.0.56","agents":[]}}).to_string())).unwrap()).await.unwrap();
         let claim_v: Value = serde_json::from_slice(&axum::body::to_bytes(claim_r.into_body(), 65536).await.unwrap()).unwrap();
         let host_id = claim_v["hostId"].as_str().unwrap();
 
@@ -3542,7 +3542,7 @@ mod tests {
         // Reverse QR pairing session from unpaired PC
         let start = app.clone().oneshot(Request::builder().method("POST").uri("/v1/pairing/host-sessions")
             .header("content-type", "application/json")
-            .body(Body::from(r#"{"host":{"name":"Lab PC","platform":"linux-x64","version":"0.0.55","agents":[]}}"#)).unwrap()).await.unwrap();
+            .body(Body::from(r#"{"host":{"name":"Lab PC","platform":"linux-x64","version":"0.0.56","agents":[]}}"#)).unwrap()).await.unwrap();
         assert_eq!(start.status(), StatusCode::CREATED);
         let sv: Value = serde_json::from_slice(&axum::body::to_bytes(start.into_body(), 65536).await.unwrap()).unwrap();
         let sid = sv["sessionId"].as_str().unwrap();
@@ -3675,7 +3675,7 @@ mod tests {
 
         let _ = app.clone().oneshot(Request::builder().method("POST").uri("/v1/pairing/claim")
             .header("content-type", "application/json")
-            .body(Body::from(json!({"code": pcode_v["code"], "host": {"name":"Box","platform":"linux","version":"0.0.55","agents":[]}}).to_string())).unwrap()).await.unwrap();
+            .body(Body::from(json!({"code": pcode_v["code"], "host": {"name":"Box","platform":"linux","version":"0.0.56","agents":[]}}).to_string())).unwrap()).await.unwrap();
 
         let room_res = app.clone().oneshot(Request::builder().method("POST").uri("/v1/rooms")
             .header("authorization", format!("Bearer {tok1}"))
@@ -3763,7 +3763,7 @@ mod tests {
 
         let claim_res = app.clone().oneshot(Request::builder().method("POST").uri("/v1/pairing/claim")
             .header("content-type", "application/json")
-            .body(Body::from(json!({"code": pcode_v["code"], "host": {"name":"Box","platform":"linux","version":"0.0.55","agents":[]}}).to_string())).unwrap()).await.unwrap();
+            .body(Body::from(json!({"code": pcode_v["code"], "host": {"name":"Box","platform":"linux","version":"0.0.56","agents":[]}}).to_string())).unwrap()).await.unwrap();
         let claim_v: Value = serde_json::from_slice(&axum::body::to_bytes(claim_res.into_body(), 65536).await.unwrap()).unwrap();
         let host_id = claim_v["hostId"].as_str().unwrap().to_string();
 

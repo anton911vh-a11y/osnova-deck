@@ -104,7 +104,7 @@ describe("cwd validation", () => {
       hostId: "h_reg",
       hostToken: "secret",
       hostName: "RegTest",
-      version: "0.0.55",
+      version: "0.0.56",
       relayUrl: "https://relay.example",
       pairedAt: "2026-01-01T00:00:00.000Z",
       allowedWorkspaces: [home],
