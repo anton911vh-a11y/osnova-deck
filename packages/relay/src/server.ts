@@ -9,7 +9,7 @@ import {
   CONTRACT_VERSION, HOST_ID_HEADER, nowIso, randomId, ROOM_MANIFEST_FEATURES, ROOM_MANIFEST_LIMITS, ROOM_MANIFEST_POLICY,
   SESSION_COOKIE, uiMountFor, VERSION_HEADER,
   type AgentInfo, type EventFrame, type HostAccessInfo, type HostAccessRole, type HostConnectCode, type HostMember,
-  type HostSummary, type RoomManifest, type User,
+  type HostSignedBindingsSync, type HostSummary, type RoomManifest, type User,
 } from "../../protocol/src/index.ts";
 import { attachAcp } from "./acp.ts";
 import { Auth } from "./auth.ts";
@@ -19,8 +19,9 @@ import {
 } from "./http.ts";
 import { Notifier } from "./notify.ts";
 import { proxyHeaders, proxyHttp, proxyWs } from "./proxy.ts";
-import { digest, equal, expires, isLive, Store, type Host, type StoredLeaderRun } from "./store.ts";
+import { digest, equal, expires, isLive, Store, type Host, type HostBindingState, type StoredLeaderRun } from "./store.ts";
 import { LeaderEngine, type LeaderStartResult, type LeaderTaskSpec } from "./leader.ts";
+import { RelayLifecycle, type LeaderRunRecord } from "./lifecycle.ts";
 import { pruneHostFromRoom, Rooms } from "./rooms.ts";
 import { Tasks } from "./tasks.ts";
 import { Tunnel } from "./tunnel.ts";
@@ -227,6 +228,7 @@ export async function createRelayServer(options: RelayOptions) {
   const trustedProxies = options.trustedProxies ?? parseTrustedProxies(process.env.TRUSTED_PROXIES);
   let origin = options.publicUrl ? publicOrigin(options.publicUrl) : undefined;
   const store = new Store(options.dataDir, options.secret);
+  const lifecycle = new RelayLifecycle(join(options.dataDir, "relay-data"));
   const tasks = new Tasks(store);
   const rooms = new Rooms(store, id => Boolean(tunnels.get(id)?.online));
   const limits = new RateLimits();
@@ -390,6 +392,63 @@ export async function createRelayServer(options: RelayOptions) {
     log(`Host ${hostId} command ${cmd}`);
     return tunnel.command(cmd, payload);
   };
+  // Durable lifecycle mirror: keep `leader-runs.json` (stable runId/opIds) in sync with
+  // the leader engine's active runs, and renew each active lease at TTL/3 (design §19.3/§21.4).
+  const LIFECYCLE_LEASE_TTL_MS = 60_000;
+  const mirrorLeaderRuns = (runs: StoredLeaderRun[]): void => {
+    const active = new Set<string>();
+    for (const run of runs) {
+      if (!run || typeof run.roomId !== "string" || typeof run.parentTaskId !== "string") continue;
+      active.add(RelayLifecycle.runKey(run.roomId, run.parentTaskId));
+      const existing = lifecycle.getRun(run.roomId, run.parentTaskId);
+      const runId = existing?.runId ?? randomId("run");
+      const usedOpIds = existing?.usedOpIds ?? { create: {}, start: {}, submit: {}, review: {} };
+      const children: Record<string, import("./lifecycle.ts").ChildRunRecord> = {};
+      for (const sub of run.subtasks ?? []) {
+        const subId = sub?.roomTaskId ?? sub?.relayTaskId;
+        if (!subId) continue;
+        children[subId] = existing?.children?.[subId] ?? { runId, finishReceipt: null, artifactRefs: [] };
+      }
+      const firstSub = run.subtasks?.[0];
+      lifecycle.upsertRun({
+        roomId: run.roomId,
+        parentTaskId: run.parentTaskId,
+        runId,
+        leaderId: run.leaderId,
+        phase: run.finalized ? "finalized" : "executing",
+        ...(firstSub?.plan?.hostId ? { hostId: firstSub.plan.hostId } : {}),
+        ...(firstSub?.relayTaskId ? { relayTaskId: firstSub.relayTaskId } : {}),
+        children,
+        usedOpIds,
+        ...(run.requestedBy ? { requestedBy: run.requestedBy } : {}),
+        updatedAt: nowIso(),
+      });
+    }
+    for (const run of lifecycle.listRuns()) {
+      if (!active.has(RelayLifecycle.runKey(run.roomId, run.parentTaskId))) {
+        lifecycle.stopWatchdog(RelayLifecycle.runKey(run.roomId, run.parentTaskId));
+        lifecycle.removeRun(run.roomId, run.parentTaskId);
+      }
+    }
+  };
+  const syncLeaderWatchdogs = (): void => {
+    const active = new Set<string>();
+    for (const run of lifecycle.listRuns()) {
+      if (run.phase === "finalized") continue;
+      const id = RelayLifecycle.runKey(run.roomId, run.parentTaskId);
+      active.add(id);
+      if (lifecycle.hasWatchdog(id)) continue;
+      lifecycle.startWatchdog(id, LIFECYCLE_LEASE_TTL_MS, () => {
+        const room = store.snapshot.rooms.find(r => r.id === run.roomId);
+        const roomHost = room && store.snapshot.hosts.find(h => h.id === room.hostId);
+        if (!roomHost || !tunnels.get(roomHost.id)?.online) return;
+        void command(roomHost.id, "rooms.tasks.heartbeat", { roomId: run.roomId, taskId: run.parentTaskId }).catch(() => undefined);
+      });
+    }
+    for (const id of lifecycle.listWatchdogIds()) {
+      if (!active.has(id)) lifecycle.stopWatchdog(id);
+    }
+  };
   const leader = new LeaderEngine({
     room: roomId => store.snapshot.rooms.find(room => room.id === roomId),
     hosts: () => store.snapshot.hosts.map(host => ({
@@ -425,6 +484,12 @@ export async function createRelayServer(options: RelayOptions) {
         store.update(data => { data.leaderRuns = runs as StoredLeaderRun[]; });
       } catch (error) {
         log(`Leader state persist failed: ${error instanceof Error ? error.message : String(error)}`, true);
+      }
+      try {
+        mirrorLeaderRuns(runs as StoredLeaderRun[]);
+        syncLeaderWatchdogs();
+      } catch (error) {
+        log(`Leader lifecycle mirror failed: ${error instanceof Error ? error.message : String(error)}`, true);
       }
     },
     notifyHostOwner: input => {
@@ -714,6 +779,44 @@ export async function createRelayServer(options: RelayOptions) {
       return json(res, 200, { access: accessInfoFor(updated, "host") });
     }
     throw notFound();
+  }
+
+  /** host→relay `POST /v1/hosts/me/bindings` (HostSignedBindingsSync with revision anti-replay, design §18.4/§19.5). */
+  async function hostBindingsSync(req: IncomingMessage, res: ServerResponse, host: Host) {
+    const body = asObject(await readBody(req));
+    if (body?.schemaVersion !== 1 || body.kind !== "bindings.sync") throw badRequest("Invalid bindings sync payload");
+    const payload = asObject(body.payload);
+    const roomId = typeof payload.roomId === "string" && payload.roomId ? payload.roomId : undefined;
+    if (!roomId) throw badRequest("Missing roomId");
+    const revision = typeof body.revision === "number" && Number.isSafeInteger(body.revision) && body.revision > 0
+      ? body.revision
+      : (typeof payload.revision === "number" && Number.isSafeInteger(payload.revision) && payload.revision > 0 ? payload.revision : 0);
+    if (revision <= 0) throw badRequest("Invalid revision");
+    const accessValue = payload.access;
+    if (accessValue !== "readwrite" && accessValue !== "readonly" && accessValue !== "none") throw badRequest("Invalid access");
+    // Anti-replay: monotonic revision per (hostId, roomId). Reject stale/replayed revisions (design §18.4).
+    const lastRevision = host.bindings?.[roomId]?.lastRevision ?? 0;
+    if (revision <= lastRevision) throw new ApiError(409, "stale-binding", "Устаревший или повторный revision привязки");
+    const state: HostBindingState = {
+      roomId,
+      lastRevision: revision,
+      access: accessValue,
+      canRunTests: payload.canRunTests === true,
+      gitCommit: typeof payload.gitCommit === "string" ? payload.gitCommit : "",
+      dirtyDigest: typeof payload.dirtyDigest === "string" ? payload.dirtyDigest : "",
+      bindingFingerprint: typeof payload.bindingFingerprint === "string" ? payload.bindingFingerprint : "",
+      ...(payload.removed === true ? { removed: true } : {}),
+      updatedAt: nowIso(),
+    };
+    store.update(data => {
+      const row = data.hosts.find(item => item.id === host.id);
+      if (!row) throw notFound();
+      row.bindings ??= {};
+      row.bindings[roomId] = state;
+    });
+    // removed/access:none terminate the host's participation immediately until a greater revision (design §18.4).
+    broadcastRoom(roomId, "binding.updated", { hostId: host.id, roomId, access: accessValue, revision });
+    return json(res, 200, { ok: true, hostId: host.id, roomId, revision, access: accessValue });
   }
 
   async function hostRequest(
@@ -1084,6 +1187,10 @@ export async function createRelayServer(options: RelayOptions) {
       const authedHost = authenticateHost(req);
       return hostSelfRequest(req, res, authedHost, pathname);
     }
+    if (pathname === "/v1/hosts/me/bindings" && method === "POST") {
+      const authedHost = authenticateHost(req);
+      return hostBindingsSync(req, res, authedHost);
+    }
     if (!pathname.startsWith("/v1/")) throw notFound();
     const { user, sessionId } = auth.authenticate(bearer(req), "access");
     if (pathname === "/v1/auth/logout" && method === "POST") {
@@ -1319,6 +1426,86 @@ export async function createRelayServer(options: RelayOptions) {
           return json(res, 200, { manifest, policyStale: false });
         }
         throw notFound();
+      }
+      // ---- Manifest read/write (design §17.7/§18.7) ----
+      if (suffix === "manifest") {
+        const { roomCommand } = roomService(roomId);
+        if (method === "GET") {
+          let manifest: RoomManifest | undefined;
+          let exists = false;
+          let policyStale = true;
+          try {
+            const raw = asObject(await roomCommand("rooms.manifest.get", {}));
+            const nextManifest = raw?.manifest as RoomManifest | undefined;
+            if (nextManifest && typeof nextManifest === "object") {
+              manifest = nextManifest;
+              exists = raw?.exists === true;
+              policyStale = false;
+              rooms.cacheManifest(roomId, nextManifest);
+            }
+          } catch {
+            policyStale = true;
+          }
+          if (!manifest) {
+            manifest = legacyRoomManifest(roomId);
+            exists = false;
+            policyStale = true;
+          }
+          return json(res, 200, { manifest, exists, policyStale, protocolMin: manifest.protocolMin });
+        }
+        if (method === "POST") {
+          rooms.assertAdmin(roomId, user.id);
+          const body = asObject(await readBody(req)) ?? {};
+          const opId = typeof body.opId === "string" && body.opId.trim() ? body.opId : randomId("op");
+          const rawResult = asObject(await roomCommand("rooms.manifest.set", { ...body, opId }));
+          const manifest = rawResult?.manifest as RoomManifest | undefined;
+          if (!manifest) throw new ApiError(500, "internal", "Host returned no manifest");
+          rooms.cacheManifest(roomId, manifest);
+          broadcastRoom(roomId, "policy.updated", { version: manifest.version });
+          return json(res, 200, { manifest, policyStale: false });
+        }
+        throw notFound();
+      }
+      // ---- Approvals (design §17.5/§18.1) ----
+      const approvalGrantMatch = /^approvals\/([^/]+)\/grant$/.exec(suffix);
+      if (approvalGrantMatch) {
+        if (method !== "POST") throw notFound();
+        rooms.assertAdmin(roomId, user.id);
+        const { roomCommand } = roomService(roomId);
+        const body = asObject(await readBody(req)) ?? {};
+        const result = asObject(await roomCommand("rooms.approvals.grant", {
+          ...body, requestId: decodeURIComponent(approvalGrantMatch[1]),
+        }));
+        broadcastRoom(roomId, "approval.granted", { requestId: result.requestId, approvalId: result.approvalId });
+        return json(res, 200, result);
+      }
+      if (suffix === "approvals") {
+        if (method !== "POST") throw notFound();
+        rooms.assertAdmin(roomId, user.id);
+        const { roomCommand } = roomService(roomId);
+        const body = asObject(await readBody(req)) ?? {};
+        const result = asObject(await roomCommand("rooms.approvals.request", body));
+        broadcastRoom(roomId, "approval.requested", { requestId: result.requestId });
+        return json(res, 201, result);
+      }
+      const approvalRequestMatch = /^approval-requests\/([^/]+)$/.exec(suffix);
+      if (approvalRequestMatch && method === "GET") {
+        rooms.get(roomId, user.id);
+        const { roomCommand } = roomService(roomId);
+        return json(res, 200, await roomCommand("rooms.approvals.get", { requestId: decodeURIComponent(approvalRequestMatch[1]) }));
+      }
+      const approvalGrantGet = /^approval-grants\/([^/]+)$/.exec(suffix);
+      if (approvalGrantGet && method === "GET") {
+        rooms.get(roomId, user.id);
+        const { roomCommand } = roomService(roomId);
+        return json(res, 200, await roomCommand("rooms.approvals.get", { approvalId: decodeURIComponent(approvalGrantGet[1]) }));
+      }
+      // ---- Relay→host bindings push (design §18.4/§18.7) ----
+      if (suffix === "bindings/sync" && method === "POST") {
+        rooms.assertCanDispatch(roomId, user.id);
+        const { roomCommand } = roomService(roomId);
+        const body = asObject(await readBody(req)) ?? {};
+        return json(res, 200, await roomCommand("rooms.bindings.sync", body));
       }
       if (suffix === "join" && method === "POST") {
         const room = rooms.join(roomId, user.id, user.displayName, user.email);
@@ -1652,6 +1839,20 @@ export async function createRelayServer(options: RelayOptions) {
           broadcastRoom(roomId, "task.updated", { taskId });
           return json(res, 200, result);
         }
+        if (action === "start" && method === "POST") {
+          rooms.assertCanDispatch(roomId, user.id);
+          const body = asObject(await readBody(req).catch(() => ({}))) ?? {};
+          return json(res, 200, await roomCommand("rooms.tasks.start", { ...body, taskId }));
+        }
+        const reviewAction = /^reviews\/([^/]+)\/(start|heartbeat|release)$/.exec(action ?? "");
+        if (reviewAction && method === "POST") {
+          rooms.assertCanDispatch(roomId, user.id);
+          const assignmentId = decodeURIComponent(reviewAction[1]);
+          const op = reviewAction[2];
+          const cmd = op === "start" ? "rooms.reviews.start" : op === "heartbeat" ? "rooms.reviews.heartbeat" : "rooms.reviews.release";
+          const body = asObject(await readBody(req).catch(() => ({}))) ?? {};
+          return json(res, 200, await roomCommand(cmd, { ...body, taskId, assignmentId }));
+        }
         throw notFound();
       }
     }
@@ -1895,6 +2096,7 @@ export async function createRelayServer(options: RelayOptions) {
     return closing ??= (async () => {
       clearInterval(maintenance);
       leader.shutdown();
+      lifecycle.close();
       const httpClosed = new Promise<void>((resolve, reject) => {
         server.close(error => error ? reject(error) : resolve());
       });

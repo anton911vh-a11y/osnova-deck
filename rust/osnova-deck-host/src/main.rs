@@ -4,6 +4,7 @@ mod config;
 mod exec;
 mod git_ops;
 mod handoff;
+mod jcs;
 mod ports;
 mod pr_watch;
 mod protocol;

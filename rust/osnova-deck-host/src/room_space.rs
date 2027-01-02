@@ -3,6 +3,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+use unicode_normalization::UnicodeNormalization;
 
 const TTL_LOCK_MS: u64 = 300_000;
 const MAX_MESSAGE_TEXT: usize = 16_000;
@@ -28,6 +29,11 @@ pub fn is_valid_task_id(id: &str) -> bool {
 
 pub fn is_safe_name(name: &str) -> bool {
     if name.is_empty() || name.chars().count() > 128 || name == "." || name == ".." {
+        return false;
+    }
+    // Match the Node safeName NFC check: reject names that are not already in NFC
+    // normalization form (avoids canonically-equivalent lookalike/collision names).
+    if name.nfc().collect::<String>() != name {
         return false;
     }
     let mut chars = name.chars();
@@ -595,20 +601,37 @@ impl RoomSpace {
     fn next_task_id(&self) -> String {
         let mut max_num: u64 = 0;
         let mut taken = std::collections::HashSet::new();
+        fn register(stem: &str, taken: &mut std::collections::HashSet<u64>, max_num: &mut u64) {
+            let Some(digits) = stem.strip_prefix("rtask-") else {
+                return;
+            };
+            if digits.len() != 6 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return;
+            }
+            if let Ok(n) = digits.parse::<u64>() {
+                taken.insert(n);
+                if n > *max_num {
+                    *max_num = n;
+                }
+            }
+        }
+        // Union of tasks/*.json ids and queue.jsonl ids (§18.9 item 4).
         if let Ok(rd) = fs::read_dir(self.root.join("tasks")) {
             for entry in rd.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                let Some(stem) = name.strip_suffix(".json").and_then(|s| s.strip_prefix("rtask-")) else {
+                let Some(stem) = name.strip_suffix(".json") else {
                     continue;
                 };
-                if stem.len() != 6 || !stem.bytes().all(|b| b.is_ascii_digit()) {
+                register(stem, &mut taken, &mut max_num);
+            }
+        }
+        if let Ok(text) = fs::read_to_string(self.root.join("tasks").join("queue.jsonl")) {
+            for line in text.lines() {
+                let Ok(row) = serde_json::from_str::<Value>(line) else {
                     continue;
-                }
-                if let Ok(n) = stem.parse::<u64>() {
-                    taken.insert(n);
-                    if n > max_num {
-                        max_num = n;
-                    }
+                };
+                if let Some(id) = row.get("id").and_then(Value::as_str) {
+                    register(id, &mut taken, &mut max_num);
                 }
             }
         }
@@ -629,11 +652,13 @@ impl RoomSpace {
     }
 
     fn list_tasks(&self) -> Vec<Value> {
-        let mut tasks: Vec<(String, Value)> = Vec::new();
+        // Unified Node/Rust behaviour (§17.9, §18.9 item 4): read tasks/*.json (excluding
+        // *.result.json, which is a result not a task) and sort by (createdAt, id).
+        // queue.jsonl is a projection of these files in that same order.
+        let mut tasks: Vec<Value> = Vec::new();
         if let Ok(rd) = fs::read_dir(self.root.join("tasks")) {
             for entry in rd.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                // Only task metadata files; tasks/rtask-NNNNNN.result.json is a result, not a task.
                 let Some(id) = name.strip_suffix(".json") else {
                     continue;
                 };
@@ -641,37 +666,18 @@ impl RoomSpace {
                     continue;
                 }
                 if let Some(v) = read_json(&entry.path()) {
-                    tasks.push((id.to_string(), v));
-                }
-            }
-        }
-        // Node listTasks returns queue.jsonl order; follow it when present, then append
-        // any task files not represented in the queue, sorted deterministically.
-        let mut out = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        if let Ok(text) = fs::read_to_string(self.root.join("tasks").join("queue.jsonl")) {
-            for line in text.lines() {
-                let Ok(value) = serde_json::from_str::<Value>(line) else {
-                    continue;
-                };
-                let Some(id) = value.get("id").and_then(Value::as_str) else {
-                    continue;
-                };
-                if !is_valid_task_id(id) || !seen.insert(id.to_string()) {
-                    continue;
-                }
-                if let Some(pos) = tasks.iter().position(|(tid, _)| tid == id) {
-                    out.push(tasks.remove(pos).1);
+                    tasks.push(v);
                 }
             }
         }
         tasks.sort_by(|a, b| {
-            let a_created = a.1.get("createdAt").and_then(Value::as_u64).unwrap_or(0);
-            let b_created = b.1.get("createdAt").and_then(Value::as_u64).unwrap_or(0);
-            a_created.cmp(&b_created).then_with(|| a.0.cmp(&b.0))
+            let a_created = a.get("createdAt").and_then(Value::as_u64).unwrap_or(0);
+            let b_created = b.get("createdAt").and_then(Value::as_u64).unwrap_or(0);
+            let a_id = a.get("id").and_then(Value::as_str).unwrap_or("");
+            let b_id = b.get("id").and_then(Value::as_str).unwrap_or("");
+            a_created.cmp(&b_created).then_with(|| a_id.cmp(b_id))
         });
-        out.extend(tasks.into_iter().map(|(_, value)| value));
-        out
+        tasks
     }
 
     fn list_knowledge(&self) -> Vec<Value> {
@@ -750,7 +756,7 @@ mod tests {
     }
 
     #[test]
-    fn list_tasks_skips_result_files_and_follows_queue_order() {
+    fn list_tasks_sorts_by_created_at_then_id_and_skips_results() {
         let tmp = std::env::temp_dir().join(format!("ad_room_list_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         let space = RoomSpace::open(&tmp, "room_list").unwrap();
@@ -758,12 +764,29 @@ mod tests {
         fs::create_dir_all(&tasks).unwrap();
         fs::write(tasks.join("rtask-000001.json"), r#"{"id":"rtask-000001","createdAt":30}"#).unwrap();
         fs::write(tasks.join("rtask-000002.json"), r#"{"id":"rtask-000002","createdAt":20}"#).unwrap();
+        fs::write(tasks.join("rtask-000003.json"), r#"{"id":"rtask-000003","createdAt":20}"#).unwrap();
         fs::write(tasks.join("rtask-000001.result.json"), r#"{"taskId":"rtask-000001","status":"done"}"#).unwrap();
-        fs::write(tasks.join("queue.jsonl"), "{\"id\":\"rtask-000002\"}\n{\"id\":\"rtask-000001\"}\n").unwrap();
+        // Deliberately order the queue differently from (createdAt, id) to prove the
+        // task files are the source of truth and the queue is only a projection.
+        fs::write(tasks.join("queue.jsonl"), "{\"id\":\"rtask-000001\"}\n{\"id\":\"rtask-000003\"}\n{\"id\":\"rtask-000002\"}\n").unwrap();
         let list = space.list_tasks();
         let ids: Vec<&str> = list.iter().filter_map(|v| v.get("id").and_then(Value::as_str)).collect();
-        assert_eq!(ids, vec!["rtask-000002", "rtask-000001"]);
+        assert_eq!(ids, vec!["rtask-000002", "rtask-000003", "rtask-000001"]);
         assert!(!list.iter().any(|v| v.get("taskId").is_some()));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn next_task_id_union_includes_queue_only_ids() {
+        let tmp = std::env::temp_dir().join(format!("ad_room_union_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let space = RoomSpace::open(&tmp, "room_union").unwrap();
+        let tasks = tmp.join("shared/rooms/room_union/tasks");
+        fs::create_dir_all(&tasks).unwrap();
+        // A task id present only in queue.jsonl (no .json file) is still occupied.
+        fs::write(tasks.join("queue.jsonl"), "{\"id\":\"rtask-000001\"}\n").unwrap();
+        let id = space.next_task_id();
+        assert_eq!(id, "rtask-000002");
         let _ = fs::remove_dir_all(&tmp);
     }
 
@@ -780,6 +803,10 @@ mod tests {
         assert!(!is_safe_name("trailing."));
         assert!(!is_safe_name("trailing "));
         assert!(is_safe_name("console.md"));
+        // NFC: decomposed "cafe\u{0301}" (e + combining acute) is not NFC -> rejected;
+        // the composed "caf\u{e9}" is NFC -> accepted.
+        assert!(!is_safe_name("cafe\u{0301}.md"));
+        assert!(is_safe_name("caf\u{e9}.md"));
     }
 
     #[test]

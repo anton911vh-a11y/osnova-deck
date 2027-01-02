@@ -27,6 +27,21 @@ export interface Host {
   agents: AgentInfo[];
   multiUser?: boolean;
   members?: HostMember[];
+  /** Per-room workspace binding anti-replay state (host→relay `bindings.sync`, design §18.4/§19.5). */
+  bindings?: Record<string, HostBindingState>;
+}
+
+/** Relay-side per-room binding state with the monotonic revision (design §18.4). */
+export interface HostBindingState {
+  roomId: string;
+  lastRevision: number;
+  access: "readwrite" | "readonly" | "none";
+  canRunTests: boolean;
+  gitCommit: string;
+  dirtyDigest: string;
+  bindingFingerprint: string;
+  removed?: boolean;
+  updatedAt: string;
 }
 export interface HostConnectCodeRecord {
   codeHash: string;
