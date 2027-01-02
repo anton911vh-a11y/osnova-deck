@@ -7,8 +7,9 @@ import {
   type RoomManifestLimits, type RoomManifestPolicy, type RoomMessage,
 } from "@osnova-deck/protocol";
 import { HostError, record, string, optionalString } from "./util.ts";
-import { canonicalJson, loadOrCreateHostIdentity, sha256Hex, signHostPayload, verifyRunReceipt, type SignedRunReceipt } from "./roomCrypto.ts";
+import { canonicalJson, loadOrCreateHostIdentity, sha256Hex, signHostPayload, verifyHostPayload, verifyRunReceipt, type SignedRunReceipt } from "./roomCrypto.ts";
 import { renderReviewPrompt, renderReworkBlock } from "./roomPrompts.ts";
+import { buildReviewBundle } from "./roomBundle.ts";
 
 const TTL_LOCK = 300_000;
 const MIN_LEASE_MS = 30_000;
@@ -737,23 +738,45 @@ export class RoomSpace {
     return Array.isArray(doc?.keys) ? doc.keys.filter((key): key is Record<string, unknown> => Boolean(key) && typeof key === "object") : [];
   }
 
-  /** Stage 1c bootstrap: relay delivers the hosts' public-key snapshot. */
+  /** relay delivers the room's host public-key snapshot (legacy unsigned or relay-signed SignedSnapshot<keys>). */
   async syncKeys(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
     return this.serialize(async () => {
       await this.ensure();
-      const snapshot = payload.snapshot !== undefined ? record(payload.snapshot) : payload;
-      const rawKeys = snapshot.keys;
-      if (!Array.isArray(rawKeys)) throw new HostError("bad-request", "keys snapshot must contain keys[]");
+      const snapshot = payload.snapshot !== undefined ? record(payload.snapshot) : undefined;
       const keys: Array<Record<string, unknown>> = [];
-      for (const raw of rawKeys) {
-        const key = record(raw);
-        const hostId = string(key.hostId, "key.hostId");
-        const keyId = string(key.keyId, "key.keyId");
-        const publicKey = string(key.publicKey, "key.publicKey");
-        keys.push({ ...key, hostId, keyId, publicKey });
+      const meta: Record<string, unknown> = {};
+      if (snapshot && typeof snapshot.signature === "string" && snapshot.kind === "keys") {
+        const relayPublicKey = optionalString(payload.relayPublicKey, "relayPublicKey");
+        if (!relayPublicKey) throw new HostError("forbidden", "relayPublicKey required to verify key snapshot");
+        const { signature, ...body } = snapshot;
+        if (!verifyHostPayload(relayPublicKey, body, signature)) throw new HostError("forbidden", "key snapshot signature mismatch");
+        const payloadObj = record(snapshot.payload);
+        const rawKeys = payloadObj.keys;
+        if (!Array.isArray(rawKeys)) throw new HostError("bad-request", "keys snapshot must contain keys[]");
+        for (const raw of rawKeys) {
+          const key = record(raw);
+          keys.push({ ...key, hostId: string(key.hostId, "key.hostId"), keyId: string(key.keyId, "key.keyId"), publicKey: string(key.publicKey, "key.publicKey") });
+        }
+        const generatedAt = typeof payloadObj.generatedAt === "number" ? payloadObj.generatedAt : Date.now();
+        await this.writeJsonAtomic(this.path("agents", "keys.json"), { generatedAt, keys });
+        const snapshotHash = sha256Hex(canonicalJson(body));
+        await this.writeJsonAtomic(join(this.home, "key-cache.json"), {
+          relayKeyId: snapshot.relayKeyId, snapshotHash, issuedAt: snapshot.issuedAt, expiresAt: snapshot.expiresAt, previousRelayKeyIds: [], keys,
+        });
+        meta.relayKeyId = snapshot.relayKeyId;
+        meta.snapshotHash = snapshotHash;
+        meta.generatedAt = generatedAt;
+      } else {
+        const source = snapshot ?? payload;
+        const rawKeys = source.keys;
+        if (!Array.isArray(rawKeys)) throw new HostError("bad-request", "keys snapshot must contain keys[]");
+        for (const raw of rawKeys) {
+          const key = record(raw);
+          keys.push({ ...key, hostId: string(key.hostId, "key.hostId"), keyId: string(key.keyId, "key.keyId"), publicKey: string(key.publicKey, "key.publicKey") });
+        }
+        await this.writeJsonAtomic(this.path("agents", "keys.json"), { generatedAt: Date.now(), keys });
       }
-      await this.writeJsonAtomic(this.path("agents", "keys.json"), { generatedAt: Date.now(), keys });
-      return { ok: true, keys: keys.length };
+      return { ok: true, keys: keys.length, ...meta };
     });
   }
 
@@ -995,36 +1018,55 @@ export class RoomSpace {
     return target;
   }
 
-  /** Store a bounded text artifact for a task (log|report|raw|bundle|bundle-part). */
+  /** Store a task/review artifact. capabilityAuth rooms require a signed finish receipt and never truncate; bundle is internal-only. */
   async storeArtifact(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
     return this.serialize(async () => {
       await this.ensure();
       const taskId = assertTaskId(string(payload.taskId, "taskId"));
       const name = safeName(string(payload.name, "name"), "name");
       const kind = string(payload.kind ?? "report", "kind");
+      if (!["log", "raw", "report"].includes(kind)) throw new HostError("forbidden", "Only log|raw|report artifacts may be stored");
+      const manifest = (await this.getManifest()).manifest;
+      const content = string(payload.content ?? "", "content", true);
+      const bytes = Buffer.byteLength(content, "utf8");
       const limit = ARTIFACT_LIMITS[kind];
-      if (!limit) throw new HostError("bad-request", "Unsupported artifact kind");
-      let content = string(payload.content ?? "", "content", true);
-      const originalBytes = Buffer.byteLength(content, "utf8");
-      let bytes = originalBytes;
-      let truncated = payload.truncated === true;
-      if (bytes > limit) {
+      const sha256 = createHash("sha256").update(content, "utf8").digest("hex");
+      let truncated = false;
+      let originalBytes: number | undefined;
+      if (manifest.features.capabilityAuth) {
+        if (bytes > limit) throw new HostError("payload-too-large", `Artifact exceeds ${kind} limit`);
+        const finishReceipt = payload.finishReceipt as SignedRunReceipt | undefined;
+        if (!finishReceipt || typeof finishReceipt !== "object") throw new HostError("forbidden", "finishReceipt is required");
+        if (finishReceipt.roomId !== this.roomId || finishReceipt.taskId !== taskId) throw new HostError("forbidden", "finishReceipt is bound to another room/task");
+        if (finishReceipt.phase !== "finish") throw new HostError("bad-request", "finishReceipt must be a finish receipt");
+        const actorId = String(finishReceipt.actorId ?? "");
+        const publicKey = await this.publicKeyFor(actorId, finishReceipt.keyId);
+        if (!publicKey) throw new HostError("forbidden", "Unknown host key for finish receipt");
+        const invalid = verifyRunReceipt(finishReceipt, publicKey);
+        if (invalid) throw new HostError("forbidden", "finishReceipt: " + invalid);
+        const checksums = finishReceipt.artifactChecksums ?? {};
+        const expectedSha = kind === "raw" ? finishReceipt.rawOutputSha256 : (checksums[name] ?? finishReceipt.outputSha256);
+        if (typeof expectedSha === "string" && expectedSha.toLowerCase() !== sha256) {
+          throw new HostError("unprocessable", "Artifact sha256 does not match the finish receipt");
+        }
+      } else if (bytes > limit) {
         if (kind === "log" || kind === "raw") {
-          content = Buffer.from(content, "utf8").subarray(0, limit).toString("utf8");
-          bytes = Buffer.byteLength(content, "utf8");
+          const slice = Buffer.from(content, "utf8").subarray(0, limit).toString("utf8");
           truncated = true;
+          originalBytes = bytes;
+          // Legacy path truncates in place; store the truncated content.
         } else {
           throw new HostError("payload-too-large", `Artifact exceeds ${kind} limit`);
         }
       }
+      const storedContent = truncated ? Buffer.from(content, "utf8").subarray(0, limit).toString("utf8") : content;
       const target = this.artifactPath(taskId, name);
       await mkdir(join(this.root, "artifacts", taskId), { recursive: true });
       const tmp = `${target}.tmp.${randomUUID()}`;
-      await writeFile(tmp, content, { encoding: "utf8", mode: 0o600 });
+      await writeFile(tmp, storedContent, { encoding: "utf8", mode: 0o600 });
       await rename(tmp, target);
-      const sha256 = createHash("sha256").update(content, "utf8").digest("hex");
       const path = `artifacts/${taskId}/${name}`;
-      return { path, sha256, bytes, truncated, ...(truncated ? { originalBytes } : {}) };
+      return { path, sha256: createHash("sha256").update(storedContent, "utf8").digest("hex"), bytes: Buffer.byteLength(storedContent, "utf8"), truncated, ...(originalBytes !== undefined ? { originalBytes } : {}) };
     });
   }
 
@@ -1116,19 +1158,27 @@ export class RoomSpace {
       const reviewRequired = manifest.policy.reviewMode === "required";
       const resultPointer = { path: `tasks/${taskId}.result.json`, version: resultVersion, sha256: resultSha256 };
       if (reviewRequired) {
-        const bundleName = `review-v${resultVersion}.bundle.json`;
-        const bundle = {
-          schemaVersion: 1,
-          task: { id: taskId, title: base.title, prompt: base.prompt, acceptance: base.acceptance ?? [], parentId: base.parentId ?? null },
-          result: resultCore,
-          artifacts: checkedArtifacts,
+        const built = buildReviewBundle({
+          taskId, title: String(base.title ?? ""), prompt: typeof base.prompt === "string" ? base.prompt : undefined,
+          acceptance: Array.isArray(base.acceptance) ? base.acceptance : [],
+          resultCore, artifacts: checkedArtifacts,
           knowledgeRefs: Array.isArray(resultInput.knowledgeRefs) ? resultInput.knowledgeRefs : [],
-        };
-        const bundleText = JSON.stringify(bundle);
-        const bundleSha256 = createHash("sha256").update(bundleText, "utf8").digest("hex");
-        const bundlePath = this.artifactPath(taskId, bundleName);
+          resultVersion, taskVersion: nextVersion,
+          workspaceMode: typeof base.workspaceMode === "string" ? base.workspaceMode : undefined,
+          maxBundleBytes: manifest.limits.maxBundleBytes,
+          maxArtifactParts: manifest.limits.maxArtifactParts,
+          maxReviewPackageBytes: manifest.limits.maxReviewPackageBytes,
+        });
         await mkdir(join(this.root, "artifacts", taskId), { recursive: true });
-        await writeFile(bundlePath, bundleText, { encoding: "utf8", mode: 0o600 });
+        for (const part of built.parts) {
+          await writeFile(this.artifactPath(taskId, part.name), canonicalJson(part.part), { encoding: "utf8", mode: 0o600 });
+        }
+        if (built.parts.length === 1) {
+          await writeFile(this.artifactPath(taskId, `review-v${resultVersion}.bundle.json`), canonicalJson(built.bundle), { encoding: "utf8", mode: 0o600 });
+        }
+        const bundleSha256 = built.bundleSha256;
+        const bundleParts = built.parts.map(part => part.name);
+        const bundleRef = built.parts.length === 1 ? `artifacts/${taskId}/review-v${resultVersion}.bundle.json` : built.bundleRef;
         const artifactChecksums = Object.fromEntries(checkedArtifacts.map(artifact => [String(artifact.path), String(artifact.sha256)]));
         const priorReview = base.review && typeof base.review === "object" ? base.review as Record<string, unknown> : undefined;
         const review = {
@@ -1139,7 +1189,8 @@ export class RoomSpace {
           maxRounds: manifest.limits.maxRounds,
           resultVersion,
           taskVersion: nextVersion,
-          bundleRef: `artifacts/${taskId}/${bundleName}`,
+          bundleRef,
+          bundleParts,
           bundleSha256,
           artifactChecksums,
           requestedAt: now,
@@ -1225,7 +1276,7 @@ export class RoomSpace {
       const taskVersion = typeof base.version === "number" ? base.version : 0;
       const bundleRef = typeof review.bundleRef === "string" ? review.bundleRef : "";
       const bundleSha256 = typeof review.bundleSha256 === "string" ? review.bundleSha256 : "";
-      const bundleParts = bundleRef ? [bundleRef.split("/").pop() ?? bundleRef] : [];
+      const bundleParts = Array.isArray(review.bundleParts) ? review.bundleParts.map(String) : (bundleRef ? [bundleRef.split("/").pop() ?? bundleRef] : []);
       const promptMetadata = {
         artifactChecksums: (review.artifactChecksums ?? {}) as Record<string, string>,
         assignmentId,
@@ -1285,7 +1336,21 @@ export class RoomSpace {
       await this.appendEvent("review.assigned", reviewer, taskId, { assignmentId: assignment.assignmentId, round, reassignedCount });
       let bundle: unknown = null;
       if (typeof review.bundleRef === "string") {
-        try { bundle = JSON.parse(await readFile(this.resolveResultPath(taskId, review.bundleRef), "utf8")); } catch { bundle = null; }
+        try {
+          const partNames = Array.isArray(review.bundleParts) && review.bundleParts.length > 1
+            ? review.bundleParts.map(String)
+            : [String(review.bundleRef)];
+          if (partNames.length === 1) {
+            bundle = JSON.parse(await readFile(this.resolveResultPath(taskId, partNames[0]), "utf8"));
+          } else {
+            const chunks: Buffer[] = [];
+            for (const name of partNames) {
+              const part = JSON.parse(await readFile(this.resolveResultPath(taskId, name), "utf8")) as { data?: string };
+              chunks.push(Buffer.from(part.data ?? "", "base64"));
+            }
+            bundle = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          }
+        } catch { bundle = null; }
       }
       return { ok: true, assignment, bundle, grant, prompt, promptSha256 };
     });
@@ -1457,6 +1522,10 @@ export class RoomSpace {
       const outcome = string(payload.outcome ?? "done", "outcome");
       const artifact = optionalString(payload.artifact, "artifact");
       const summary = typeof payload.summary === "string" ? payload.summary : undefined;
+      const manifest = (await this.getManifest()).manifest;
+      if (outcome === "done" && manifest.features.capabilityAuth && manifest.protocolMin >= 2) {
+        throw new HostError("conflict", "use-submit");
+      }
       const status = outcome === "done" ? "done" : outcome === "cancelled" ? "cancelled" : "error";
       const meta = (await this.readJson<Record<string, unknown>>(this.path("tasks", `${taskId}.json`))) ?? {};
       const queue = await this.readQueue();

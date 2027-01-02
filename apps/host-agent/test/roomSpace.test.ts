@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { RoomSpace } from "../src/roomSpace.ts";
-import { canonicalJson, hashResultCore, loadOrCreateHostIdentity, newReceiptId, sha256Hex, signRunReceipt, verifyHostPayload } from "../src/roomCrypto.ts";
+import { canonicalJson, hashResultCore, loadOrCreateHostIdentity, newReceiptId, sha256Hex, signHostPayload, signRunReceipt, verifyHostPayload } from "../src/roomCrypto.ts";
 
 let home: string;
 beforeEach(async () => {
@@ -612,4 +612,22 @@ it("heartbeats, releases and sweeps review leases", async () => {
   }));
   const sweep = await space.sweepReviews({ taskId });
   expect((sweep as any).expired).toContain("rasg-2");
+});
+
+it("verifies a relay-signed key snapshot and caches it", async () => {
+  const space = new RoomSpace(home, "room_keys_signed");
+  const relay = await loadOrCreateHostIdentity(home);
+  const body = {
+    schemaVersion: 1, kind: "keys", relayKeyId: "rk-1", issuedAt: Date.now(), expiresAt: Date.now() + 600_000,
+    payload: { schemaVersion: 1, generatedAt: Date.now(), relayKeyId: "rk-1", previousRelayKeyIds: [], keys: [{ hostId: "h1", keyId: "hk-1", algorithm: "ed25519", publicKey: relay.publicKey, validFrom: 1, validUntil: 1, status: "active" }] },
+  };
+  const signature = signHostPayload(relay, body);
+  const synced = await space.syncKeys({ snapshot: { ...body, signature }, relayPublicKey: relay.publicKey });
+  expect(synced).toMatchObject({ ok: true, keys: 1, relayKeyId: "rk-1" });
+  expect((synced as any).snapshotHash).toMatch(/^[a-f0-9]{64}$/);
+  await expect(space.syncKeys({ snapshot: { ...body, signature } }))
+    .rejects.toMatchObject({ code: "forbidden" }); // no relayPublicKey
+  const tampered = { ...body, payload: { ...body.payload, keys: [{ hostId: "h1", keyId: "hk-1", algorithm: "ed25519", publicKey: relay.publicKey, validFrom: 1, validUntil: 1, status: "revoked" }] } };
+  await expect(space.syncKeys({ snapshot: { ...tampered, signature }, relayPublicKey: relay.publicKey }))
+    .rejects.toMatchObject({ code: "forbidden" });
 });
