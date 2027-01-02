@@ -118,6 +118,19 @@ export async function findMultiToolSettingsPath(
   return undefined;
 }
 
+/** Read the installed MultiTool version (e.g. 1.0.20261230) for the gateway client version headers. */
+export async function readMultiToolAppVersion(settingsPath?: string): Promise<string | undefined> {
+  try {
+    const path = settingsPath ?? await findMultiToolSettingsPath();
+    if (!path) return undefined;
+    const raw = JSON.parse(await readFile(join(dirname(path), "started-build.json"), "utf8")) as { build?: unknown };
+    const build = typeof raw.build === "string" ? raw.build.split("+")[0].trim() : "";
+    return /^\d+\.\d+\.\d+/.test(build) ? build : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Decrypt Electron safeStorage data on macOS (Chromium OSCrypt v10, AES-128-CBC). */
 async function decryptMacSafeStorage(encoded: string): Promise<string | undefined> {
   const buffer = Buffer.from(encoded, "base64");

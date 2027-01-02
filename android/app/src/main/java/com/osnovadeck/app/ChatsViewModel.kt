@@ -176,6 +176,18 @@ internal class ChatsViewModel(
 
     private fun switchTo(key: ChatAgentKey?) {
         if (target.value == key) return
+        val previousLink = link
+        val previousRoom = mutable.value.room
+        val wasPrompting = mutable.value.prompting
+        if (wasPrompting && previousLink != null && previousRoom?.sessionId != null) {
+            // Leaving a chat must not leave a prompt running on the harness:
+            // otherwise the next message gets "a prompt is already in flight".
+            if (mutable.value.online) runCatching {
+                send(previousLink, rpcCall("session/cancel", fields("sessionId" to previousRoom.sessionId)))
+            }
+            previousLink.prompt?.cancel()
+            previousLink.action?.cancel()
+        }
         gitJob?.cancel()
         gitJob = null
         cancelActiveApprovalNotifications()
@@ -546,8 +558,12 @@ internal class ChatsViewModel(
         gitJob = null
         active?.action?.cancel()
         active?.prompt?.cancel()
-        if (sid != null && active != null && mutable.value.online && !wasPrompting) {
-            send(active, rpcCall("session/close", fields("sessionId" to sid)))
+        if (sid != null && active != null && mutable.value.online) {
+            if (wasPrompting) {
+                send(active, rpcCall("session/cancel", fields("sessionId" to sid)))
+            } else {
+                send(active, rpcCall("session/close", fields("sessionId" to sid)))
+            }
         }
         DeckKeepAliveService.setRunning(container.context, false)
         mutable.update {
@@ -603,7 +619,12 @@ internal class ChatsViewModel(
                     if (link === active && mutable.value.room?.sessionId == id) {
                         val sel = mutable.value.selected
                         val stop = result.str("stopReason")
-                        val errDetail = result.str("error")
+                        val rawErrDetail = result.str("error")
+                        val errDetail = rawErrDetail?.let { detail ->
+                            if (detail.contains("prompt is already in flight", ignoreCase = true)) {
+                                "Предыдущий ответ ещё выполняется. Дождитесь его завершения и попробуйте снова."
+                            } else detail
+                        }
                         val nextQuota = parseAgentQuota(result["quota"])
                         if (nextQuota != null && sel != null) cachedQuotas[sel] = nextQuota
                         mutable.update {

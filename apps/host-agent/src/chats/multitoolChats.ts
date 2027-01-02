@@ -8,7 +8,7 @@ import type { AcpInitializeResult } from "@osnova-deck/protocol";
 import type { AgentQuotaInfo, ChatBranchRequest, ChatMessage, ChatNewRequest, ChatOpenResult, ChatSummary, ChatToolCall, PermissionMode, SubagentSettings } from "@osnova-deck/protocol";
 import type { Logger } from "@osnova-deck/acp-bridge";
 import { osnovaDeckHome, loadAgentPrefs, normalizePermissionMode, saveAgentPrefs } from "../config.ts";
-import { findMultiToolAsar, findMultiToolDatabasePath, multiToolGatewayEnv, parseMultiToolQuota, readMultiToolGatewayToken, readMultiToolModelCatalog, readMultiToolQuota } from "../multitoolAgent.ts";
+import { findMultiToolAsar, findMultiToolDatabasePath, multiToolGatewayEnv, parseMultiToolQuota, readMultiToolAppVersion, readMultiToolGatewayToken, readMultiToolModelCatalog, readMultiToolQuota } from "../multitoolAgent.ts";
 import {
   asArray, asRecord, asText, formatBranchContext, isoDate, isTemporaryCwd, newestFirst, PERMISSION_MODE_OPTIONS,
   recentHistory, sliceMessagesForBranch, toolText, type CustomChatBackend, type UpdateCallback,
@@ -266,10 +266,17 @@ export class MultiToolChats implements CustomChatBackend {
     const script = await this.writeSidecarScript();
     const token = await readMultiToolGatewayToken();
     const modelCatalog = token ? await readMultiToolModelCatalog(token.token).catch(() => undefined) : undefined;
+    const appVersion = await readMultiToolAppVersion().catch(() => undefined);
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       ...multiToolGatewayEnv(token?.token),
       ...(modelCatalog ? { GIGATOOL_MODEL_CATALOG: JSON.stringify(modelCatalog) } : {}),
+      ...(appVersion ? {
+        GIGATOOL_CLIENT_VERSION: appVersion,
+        GIGATOOL_APP_VERSION: appVersion,
+        MULTITOOL_APP_VERSION: appVersion,
+      } : {}),
+      MULTITOOL_CLIENT_CHANNEL: "prod",
       ELECTRON_RUN_AS_NODE: "1",
       OPENCODE_CLIENT: "desktop",
       OPENCODE_SERVER_USERNAME: "opencode",
