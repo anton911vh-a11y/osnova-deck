@@ -55,7 +55,7 @@ it("pairs via host-initiated QR session, generates connect QR codes, and manages
 
   const relay = await createRelayServer({ host: "127.0.0.1", port: 0, dataDir: relayDir, allowRegistration: true });
   const controller = new HostController({
-    home, entrypoint, execPath: process.execPath, appVersion: "0.0.58", platform: process.platform,
+    home, entrypoint, execPath: process.execPath, appVersion: "0.0.59", platform: process.platform,
   });
 
   const api = async (path: string, method: string, body?: unknown, token?: string) => {

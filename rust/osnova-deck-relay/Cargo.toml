@@ -1,6 +1,6 @@
 [package]
 name = "osnova-deck-relay"
-version = "0.0.58"
+version = "0.0.59"
 edition = "2021"
 description = "Rust Relay server for OSnova-deck (axum + tokio + WebSocket tunnel)"
 
