@@ -70,6 +70,7 @@ export function verifyHostPayload(publicKey: string, payload: unknown, signature
 }
 
 export interface RunReceiptFields {
+  schemaVersion?: "receipt.v1";
   receiptId: string;
   phase: "start" | "finish";
   startReceiptId?: string;
@@ -85,9 +86,12 @@ export interface RunReceiptFields {
   bundleSha256?: string;
   taskVersion?: number;
   resultVersion?: number;
+  grantId?: string;
+  coreType?: "result" | "review";
+  artifactChecksums?: Record<string, string>;
   resultSha256?: string;
   outputSha256?: string;
-  rawOutputSha256?: string;
+  rawOutputSha256?: string | null;
   reviewRound?: number;
   executionGrantId?: string;
   leaseId?: string;
@@ -102,7 +106,7 @@ export function newReceiptId(prefix = "rcpt"): string { return `${prefix}-${rand
 
 export function signRunReceipt(identity: HostIdentity, fields: RunReceiptFields): SignedRunReceipt {
   const payload: RunReceiptFields & { keyId: string; nonce: string } = {
-    ...fields, keyId: fields.keyId ?? identity.keyId, nonce: fields.nonce ?? randomUUID(),
+    ...fields, schemaVersion: fields.schemaVersion ?? "receipt.v1", keyId: fields.keyId ?? identity.keyId, nonce: fields.nonce ?? randomUUID(),
   };
   return { ...payload, signature: signHostPayload(identity, payload) };
 }

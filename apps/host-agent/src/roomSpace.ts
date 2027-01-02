@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { basename, join, resolve, sep } from "node:path";
 import {
   ROOM_MANIFEST_FEATURES, ROOM_MANIFEST_LIMITS, ROOM_MANIFEST_POLICY, ROOM_PROTOCOL_VERSION,
@@ -710,35 +710,140 @@ export class RoomSpace {
     return typeof found?.publicKey === "string" ? found.publicKey : undefined;
   }
 
-  /** With capabilities.capabilityAuth enabled, submit requires signed start+finish receipts bound to actor, prompt and result hash. */
+  private async recordStartReceipt(receipt: SignedRunReceipt): Promise<void> {
+    await mkdir(this.path("meta"), { recursive: true });
+    await appendFile(this.path("meta", "receipts.jsonl"), JSON.stringify(receipt) + "\n");
+  }
+
+  private async findStoredStartReceipt(taskId: string, leaseId: string): Promise<SignedRunReceipt | undefined> {
+    try {
+      const text = await readFile(this.path("meta", "receipts.jsonl"), "utf8");
+      let found: SignedRunReceipt | undefined;
+      for (const line of text.split("\n")) {
+        if (!line.trim()) continue;
+        try {
+          const receipt = JSON.parse(line) as SignedRunReceipt;
+          if (receipt.phase === "start" && receipt.taskId === taskId && receipt.leaseId === leaseId) found = receipt;
+        } catch { /* skip malformed line */ }
+      }
+      return found;
+    } catch { return undefined; }
+  }
+
+  /** rooms.tasks.start: verify the executor's signed start receipt and persist its ID on the lease. */
+  async startTask(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.serialize(async () => {
+      await this.ensure();
+      const taskId = assertTaskId(string(payload.taskId, "taskId"));
+      const leaseId = string(payload.leaseId, "leaseId");
+      const grantId = optionalString(payload.grantId, "grantId");
+      const start = payload.startReceipt as SignedRunReceipt | undefined;
+      if (!start || typeof start !== "object") throw new HostError("bad-request", "startReceipt is required");
+      const base = await this.loadBaseTask(taskId);
+      if (base.status !== "in_progress") throw new HostError("conflict", "Task is not in progress");
+      const lease = base.lease && typeof base.lease === "object" ? base.lease as Record<string, unknown> : undefined;
+      if (!lease || lease.id !== leaseId) throw new HostError("conflict", "Lease mismatch");
+      if (lease.startReceiptId === start.receiptId) return { ok: true, startReceiptId: start.receiptId, expiresAt: lease.expiresAt };
+      if (lease.startReceiptId) throw new HostError("conflict", "Start receipt already recorded");
+      const expectedGrantId = typeof lease.grantId === "string" ? lease.grantId : undefined;
+      if (!grantId || !expectedGrantId || grantId !== expectedGrantId) throw new HostError("conflict", "Grant mismatch");
+      if (start.grantId !== expectedGrantId) throw new HostError("conflict", "Start receipt grant mismatch");
+      if (start.leaseId !== leaseId) throw new HostError("conflict", "Start receipt lease mismatch");
+      if (start.phase !== "start" || start.purpose !== "task") throw new HostError("bad-request", "Invalid start receipt phase/purpose");
+      if (start.roomId !== this.roomId || start.taskId !== taskId) throw new HostError("forbidden", "Start receipt is bound to another room/task");
+      if (start.actorId !== String(lease.holder ?? "")) throw new HostError("forbidden", "Start receipt actor mismatch");
+      if (start.promptSha256 !== String(lease.promptSha256 ?? "")) throw new HostError("conflict", "Start receipt prompt hash mismatch");
+      const publicKey = await this.publicKeyFor(start.actorId, start.keyId);
+      if (!publicKey) throw new HostError("forbidden", "Unknown host key for start receipt");
+      const invalid = verifyRunReceipt(start, publicKey);
+      if (invalid) throw new HostError("forbidden", "start receipt: " + invalid);
+      await this.recordStartReceipt(start);
+      const now = Date.now();
+      const updatedLease = { ...lease, startReceiptId: start.receiptId, startedAt: now };
+      const updated = { ...base, lease: updatedLease, version: (typeof base.version === "number" ? base.version : 0) + 1, updatedAt: now };
+      await this.writeTaskRecord(updated);
+      await this.appendEvent("task.started", start.actorId, taskId, { leaseId, startReceiptId: start.receiptId, grantId });
+      return { ok: true, startReceiptId: start.receiptId, expiresAt: lease.expiresAt };
+    });
+  }
+
+  /** rooms.reviews.start: validate the reviewer start receipt against its assignment and reviewLease. */
+  async startReview(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.serialize(async () => {
+      await this.ensure();
+      const taskId = assertTaskId(string(payload.taskId, "taskId"));
+      const assignmentId = string(payload.assignmentId, "assignmentId");
+      const leaseId = optionalString(payload.leaseId, "leaseId");
+      const grantId = optionalString(payload.grantId, "grantId");
+      const start = payload.startReceipt as SignedRunReceipt | undefined;
+      if (!start || typeof start !== "object") throw new HostError("bad-request", "startReceipt is required");
+      const base = await this.loadBaseTask(taskId);
+      if (base.status !== "in_review") throw new HostError("conflict", "Task is not awaiting review");
+      const assignment = await this.readJson<Record<string, unknown>>(this.path("assignments", taskId, assignmentId + ".json"));
+      if (!assignment || assignment.status !== "active") throw new HostError("conflict", "Assignment is not active");
+      if (assignment.startReceiptId === start.receiptId) return { ok: true, startReceiptId: start.receiptId, expiresAt: assignment.expiresAt };
+      if (assignment.startReceiptId) throw new HostError("conflict", "Start receipt already recorded");
+      const reviewLease = assignment.reviewLease && typeof assignment.reviewLease === "object" ? assignment.reviewLease as Record<string, unknown> : undefined;
+      if (!reviewLease) throw new HostError("conflict", "Review lease missing");
+      if (leaseId && leaseId !== reviewLease.leaseId) throw new HostError("conflict", "Review lease mismatch");
+      if (grantId && grantId !== reviewLease.grantId) throw new HostError("conflict", "Review grant mismatch");
+      if (start.grantId !== reviewLease.grantId || start.leaseId !== reviewLease.leaseId) throw new HostError("conflict", "Review start receipt lease/grant mismatch");
+      if (start.phase !== "start" || start.purpose !== "review") throw new HostError("bad-request", "Invalid review start receipt phase/purpose");
+      if (start.roomId !== this.roomId || start.taskId !== taskId) throw new HostError("forbidden", "Start receipt is bound to another room/task");
+      if (start.actorId !== assignment.reviewer) throw new HostError("forbidden", "Start receipt actor mismatch");
+      if (start.assignmentId !== assignmentId) throw new HostError("conflict", "Start receipt assignment mismatch");
+      if (start.bundleSha256 !== assignment.bundleSha256) throw new HostError("conflict", "Start receipt bundle mismatch");
+      if (start.taskVersion !== assignment.taskVersion || start.resultVersion !== assignment.resultVersion) throw new HostError("conflict", "Start receipt version mismatch");
+      if (start.promptSha256 !== assignment.promptSha256) throw new HostError("conflict", "Start receipt prompt hash mismatch");
+      const publicKey = await this.publicKeyFor(start.actorId, start.keyId);
+      if (!publicKey) throw new HostError("forbidden", "Unknown host key for review start receipt");
+      const invalid = verifyRunReceipt(start, publicKey);
+      if (invalid) throw new HostError("forbidden", "review start receipt: " + invalid);
+      await this.recordStartReceipt(start);
+      await this.writeJsonAtomic(this.path("assignments", taskId, assignmentId + ".json"), { ...assignment, startReceiptId: start.receiptId, reviewLease: { ...reviewLease, startReceiptId: start.receiptId } });
+      await this.appendEvent("review.started", start.actorId, taskId, { assignmentId, leaseId: reviewLease.leaseId, startReceiptId: start.receiptId });
+      return { ok: true, startReceiptId: start.receiptId, expiresAt: assignment.expiresAt };
+    });
+  }
+
+  /** With capabilityAuth enabled, submit requires a stored start receipt plus a signed finish receipt. */
   private async verifyTaskReceipts(
     payload: Record<string, unknown>, base: Record<string, unknown>, resultCore: Record<string, unknown>, resultSha256: string, manifest: RoomManifest,
   ): Promise<{ runReceiptId?: string; startReceiptId?: string }> {
     if (!manifest.features.capabilityAuth) {
       return { ...(typeof payload.runReceiptId === "string" ? { runReceiptId: payload.runReceiptId } : {}) };
     }
-    const start = payload.startReceipt as SignedRunReceipt | undefined;
-    const finish = payload.runReceipt as SignedRunReceipt | undefined;
+    const lease = base.lease && typeof base.lease === "object" ? base.lease as Record<string, unknown> : undefined;
+    const leaseId = String(lease?.id ?? "");
+    const storedStartId = typeof lease?.startReceiptId === "string" ? lease.startReceiptId : "";
+    if (!storedStartId) throw new HostError("conflict", "start-required");
+    const start = (payload.startReceipt as SignedRunReceipt | undefined) ?? await this.findStoredStartReceipt(String(base.id), leaseId);
+    const finish = (payload.runReceipt ?? payload.finishReceipt) as SignedRunReceipt | undefined;
     if (!start || typeof start !== "object" || !finish || typeof finish !== "object") {
       throw new HostError("forbidden", "Signed start/finish run receipts are required");
     }
+    if (start.receiptId !== storedStartId) throw new HostError("conflict", "Start receipt mismatch");
     const actorId = String(resultCore.producedBy ?? base.assignee ?? "");
     const publicKey = await this.publicKeyFor(actorId, finish.keyId);
     if (!publicKey) throw new HostError("forbidden", "Unknown host key for run receipts");
+    const expectedPromptSha256 = String(lease?.promptSha256 ?? base.dispatchPromptSha256 ?? "");
+    const expectedGrantId = typeof lease?.grantId === "string" ? lease.grantId : undefined;
     for (const [label, receipt] of [["start", start], ["finish", finish]] as const) {
       const invalid = verifyRunReceipt(receipt, publicKey);
       if (invalid) throw new HostError("forbidden", label + " receipt: " + invalid);
       if (receipt.roomId !== this.roomId || receipt.taskId !== base.id) throw new HostError("forbidden", label + " receipt is bound to another room/task");
       if (receipt.actorId !== actorId) throw new HostError("forbidden", label + " receipt actor mismatch");
       if (receipt.purpose !== "task") throw new HostError("forbidden", label + " receipt purpose mismatch");
-      const expectedPromptSha256 = String((base.lease as Record<string, unknown> | undefined)?.promptSha256 ?? base.dispatchPromptSha256 ?? "");
       if (receipt.promptSha256 !== expectedPromptSha256) throw new HostError("conflict", label + " receipt prompt hash mismatch");
+      if (receipt.leaseId !== leaseId) throw new HostError("conflict", label + " receipt lease mismatch");
+      if (!expectedGrantId || receipt.grantId !== expectedGrantId) throw new HostError("conflict", label + " receipt grant mismatch");
     }
     if (start.phase !== "start" || finish.phase !== "finish") throw new HostError("forbidden", "Receipt phase mismatch");
-    if (finish.startReceiptId !== start.receiptId) throw new HostError("conflict", "Finish receipt is not linked to start receipt");
+    if (finish.startReceiptId !== storedStartId) throw new HostError("conflict", "Finish receipt is not linked to start receipt");
     if (finish.resultSha256 !== resultSha256) throw new HostError("conflict", "Finish receipt result hash mismatch");
     if (finish.keyId !== start.keyId) throw new HostError("forbidden", "Receipt key mismatch");
-    return { runReceiptId: finish.receiptId, startReceiptId: start.receiptId };
+    if (finish.coreType !== undefined && finish.coreType !== "result") throw new HostError("conflict", "Finish receipt core type mismatch");
+    return { runReceiptId: finish.receiptId, startReceiptId: storedStartId };
   }
 
   private artifactPath(taskId: string, name: string): string {
@@ -986,8 +1091,9 @@ export class RoomSpace {
       };
       const { prompt, promptSha256 } = renderReviewPrompt(promptMetadata);
       const reviewLeaseId = `rlease-${randomUUID()}`;
+      const reviewGrantId = `grant-${randomUUID()}`;
       const reviewLease = {
-        leaseId: reviewLeaseId, assignmentId, taskId, holder: reviewer, handlerHostId: this.reviewerHostOf(reviewer),
+        leaseId: reviewLeaseId, grantId: reviewGrantId, assignmentId, taskId, holder: reviewer, handlerHostId: this.reviewerHostOf(reviewer),
         ttlMs: rawTtl, expiresAt: now + rawTtl, heartbeatBy: "agent", status: "active",
       };
       const assignment = {
@@ -1023,7 +1129,7 @@ export class RoomSpace {
       await this.writeTaskRecord(updated);
       const hostIdentity = await loadOrCreateHostIdentity(this.home);
       const grantBody = {
-        schemaVersion: "grant.v1", kind: "review", grantId: `grant-${randomUUID()}`, roomId: this.roomId, taskId,
+        schemaVersion: "grant.v1", kind: "review", grantId: reviewGrantId, roomId: this.roomId, taskId,
         assignmentId, leaseId: reviewLeaseId, reviewer, reviewerHostId: assignment.reviewerHostId,
         bundleRef, bundleParts, bundleSha256, taskVersion, resultVersion,
         artifactChecksums: assignment.artifactChecksums, promptSha256, issuedAt: now, expiresAt: now + rawTtl,
@@ -1088,11 +1194,16 @@ export class RoomSpace {
       const manifest = (await this.getManifest()).manifest;
       let reviewReceipts: { runReceiptId?: string; startReceiptId?: string } = {};
       if (manifest.features.capabilityAuth) {
-        const start = payload.startReceipt as SignedRunReceipt | undefined;
-        const finish = payload.runReceipt as SignedRunReceipt | undefined;
+        const storedStartId = typeof assignment.startReceiptId === "string" ? assignment.startReceiptId : "";
+        if (!storedStartId) throw new HostError("conflict", "start-required");
+        const reviewLease = assignment.reviewLease && typeof assignment.reviewLease === "object" ? assignment.reviewLease as Record<string, unknown> : undefined;
+        const storedLeaseId = String(reviewLease?.leaseId ?? "");
+        const start = (payload.startReceipt as SignedRunReceipt | undefined) ?? await this.findStoredStartReceipt(taskId, storedLeaseId);
+        const finish = (payload.runReceipt ?? payload.finishReceipt) as SignedRunReceipt | undefined;
         if (!start || typeof start !== "object" || !finish || typeof finish !== "object") {
           throw new HostError("forbidden", "Signed start/finish review receipts are required");
         }
+        if (start.receiptId !== storedStartId) throw new HostError("conflict", "Start receipt mismatch");
         const publicKey = await this.publicKeyFor(reviewer, finish.keyId);
         if (!publicKey) throw new HostError("forbidden", "Unknown host key for review receipts");
         for (const [label, receipt] of [["start", start], ["finish", finish]] as const) {
@@ -1104,13 +1215,16 @@ export class RoomSpace {
           if (receipt.promptSha256 !== String(assignment.promptSha256 ?? "")) throw new HostError("conflict", label + " review receipt prompt hash mismatch");
           if (receipt.assignmentId !== assignmentId) throw new HostError("conflict", label + " review receipt assignment mismatch");
           if (receipt.bundleSha256 !== assignment.bundleSha256) throw new HostError("conflict", label + " review receipt bundle hash mismatch");
+          if (receipt.leaseId !== storedLeaseId) throw new HostError("conflict", label + " review receipt lease mismatch");
+          if (receipt.grantId !== reviewLease?.grantId) throw new HostError("conflict", label + " review receipt grant mismatch");
         }
         if (start.phase !== "start" || finish.phase !== "finish") throw new HostError("forbidden", "Review receipt phase mismatch");
-        if (finish.startReceiptId !== start.receiptId) throw new HostError("conflict", "Finish review receipt is not linked to start receipt");
+        if (finish.startReceiptId !== storedStartId) throw new HostError("conflict", "Finish review receipt is not linked to start receipt");
         if (finish.resultSha256 !== reviewCoreSha256) throw new HostError("conflict", "Finish review receipt result hash mismatch");
         if (finish.outputSha256 !== undefined && rawOutputSha256 !== null && finish.outputSha256 !== rawOutputSha256) throw new HostError("conflict", "Review receipt output hash mismatch");
         if (finish.keyId !== start.keyId) throw new HostError("forbidden", "Review receipt key mismatch");
-        reviewReceipts = { runReceiptId: finish.receiptId, startReceiptId: start.receiptId };
+        if (finish.coreType !== undefined && finish.coreType !== "review") throw new HostError("conflict", "Review receipt core type mismatch");
+        reviewReceipts = { runReceiptId: finish.receiptId, startReceiptId: storedStartId };
       }
       const index = await this.readReviewIndex(taskId);
       const reviewId = `rev-${taskId}-${String(index.reviews.length + 1).padStart(2, "0")}`;
@@ -1663,7 +1777,7 @@ export class RoomSpace {
   /** Idempotent mutation wrapper: an opId replay returns the stored result; a different payload is a conflict. */
   async dispatch(cmd: string, payload: Record<string, unknown>): Promise<unknown> {
     const name = cmd.replace(/^rooms\./, "");
-    const mutating = /^(tasks\.(create|claim|finish|cancel|heartbeat|release|sweep|submit)|reviews\.(claim|create)|knowledge\.(publish|delete)|messages\.post|team\.set|agents\.sync|manifest\.set|artifacts\.store|keys\.sync)$/.test(name);
+    const mutating = /^(tasks\.(create|claim|start|finish|cancel|heartbeat|release|sweep|submit)|reviews\.(claim|start|create)|knowledge\.(publish|delete)|messages\.post|team\.set|agents\.sync|manifest\.set|artifacts\.store|keys\.sync)$/.test(name);
     const opId = typeof payload.opId === "string" && payload.opId.trim() ? payload.opId.trim() : undefined;
     const payloadSha256 = opId ? createHash("sha256").update(canonicalJson({ ...payload, opId: undefined }), "utf8").digest("hex") : "";
     if (mutating && opId) {
@@ -1688,8 +1802,10 @@ export class RoomSpace {
       case "tasks.heartbeat": return this.heartbeatTask(payload);
       case "tasks.release": return this.releaseTask(payload);
       case "tasks.sweep": return this.sweepTasks();
+      case "tasks.start": return this.startTask(payload);
       case "tasks.submit": return this.submitTask(payload);
       case "reviews.claim": return this.claimReview(payload);
+      case "reviews.start": return this.startReview(payload);
       case "reviews.create": return this.createReview(payload);
       case "reviews.list": return this.listReviews(payload);
       case "reviews.get": return this.getReview(payload);

@@ -389,7 +389,7 @@ it("runs the required review flow: in_review, assignment, approved and rework ex
   expect(blocked).toMatchObject({ status: "blocked", reviewState: "blocked", blockedReason: "rounds_exhausted" });
 });
 
-it("requires signed start/finish receipts when capabilityAuth is enabled", async () => {
+it("requires start lifecycle and signed finish receipts when capabilityAuth is enabled", async () => {
   const roomId = "room_receipts";
   const space = new RoomSpace(home, roomId);
   await mkdir(join(home, "shared", "rooms", roomId), { recursive: true });
@@ -404,11 +404,13 @@ it("requires signed start/finish receipts when capabilityAuth is enabled", async
   const created = await space.createTask({ title: "Signed task", prompt: "Do signed work" });
   const id = created.taskId;
   const claimed = await space.claimTask({ taskId: id, agentId: "agent:h1:author" });
-  const promptSha256 = String(claimed.lease ? sha256Hex("Do signed work") : "");
+  const leaseId = String((claimed.lease as Record<string, unknown>).id);
+  const grantId = String((claimed.grant as Record<string, unknown>).grantId);
+  const promptSha256 = String(claimed.promptSha256);
   const now = Date.now();
   const startReceipt = signRunReceipt(identity, {
     receiptId: newReceiptId("start"), phase: "start", roomId, taskId: id, purpose: "task", hostId: "h1", agentId: "author",
-    actorId: "agent:h1:author", promptSha256, leaseId: String(claimed.lease?.id), issuedAt: now, expiresAt: now + 600_000,
+    actorId: "agent:h1:author", promptSha256, leaseId, grantId, issuedAt: now, expiresAt: now + 600_000,
   });
   const resultInput = {
     taskId: id, summary: "signed done", origin: "agent", producedBy: "agent:h1:author", authors: ["agent:h1:author"],
@@ -420,21 +422,27 @@ it("requires signed start/finish receipts when capabilityAuth is enabled", async
   const finishFields = {
     receiptId: newReceiptId("finish"), phase: "finish" as const, startReceiptId: startReceipt.receiptId,
     roomId, taskId: id, purpose: "task" as const, hostId: "h1", agentId: "author", actorId: "agent:h1:author",
-    promptSha256, resultSha256, issuedAt: now, expiresAt: now + 600_000,
+    promptSha256, leaseId, grantId, coreType: "result" as const, resultSha256, issuedAt: now, expiresAt: now + 600_000,
   };
   const finishReceipt = signRunReceipt(identity, finishFields);
   const badReceipt = signRunReceipt(identity, { ...finishFields, resultSha256: sha256Hex("tampered") });
-  await expect(space.submitTask({ taskId: id, leaseId: String(claimed.lease?.id), result: resultInput, startReceipt, runReceipt: badReceipt }))
+  await expect(space.submitTask({ taskId: id, leaseId, result: resultInput, runReceipt: finishReceipt }))
+    .rejects.toMatchObject({ code: "conflict", message: expect.stringContaining("start-required") });
+  await expect(space.startTask({ taskId: id, leaseId, grantId: "wrong-grant", startReceipt }))
     .rejects.toMatchObject({ code: "conflict" });
-  await expect(space.submitTask({ taskId: id, leaseId: String(claimed.lease?.id), result: resultInput }))
+  const started = await space.startTask({ taskId: id, leaseId, grantId, startReceipt });
+  expect(started).toMatchObject({ ok: true, startReceiptId: startReceipt.receiptId });
+  expect(await space.startTask({ taskId: id, leaseId, grantId, startReceipt })).toMatchObject({ ok: true, startReceiptId: startReceipt.receiptId });
+  await expect(space.submitTask({ taskId: id, leaseId, result: resultInput, runReceipt: badReceipt }))
+    .rejects.toMatchObject({ code: "conflict" });
+  await expect(space.submitTask({ taskId: id, leaseId, result: resultInput }))
     .rejects.toMatchObject({ code: "forbidden" });
-  const submitted = await space.submitTask({ taskId: id, leaseId: String(claimed.lease?.id), result: resultInput, startReceipt, runReceipt: finishReceipt });
+  const submitted = await space.submitTask({ taskId: id, leaseId, result: resultInput, runReceipt: finishReceipt });
   expect(submitted).toMatchObject({ ok: true, status: "done", resultVersion: 1, resultSha256 });
   const stored = JSON.parse(await readFile(join(home, "shared", "rooms", roomId, "tasks", `${id}.result.json`), "utf8"));
   expect(stored).toMatchObject({ runReceiptId: finishReceipt.receiptId, startReceiptId: startReceipt.receiptId, resultSha256 });
 });
-
-it("verifies signed review receipts when capabilityAuth is enabled", async () => {
+it("verifies stored review start receipts and signed finish receipts when capabilityAuth is enabled", async () => {
   const roomId = "room_signed_review";
   const space = new RoomSpace(home, roomId);
   await mkdir(join(home, "shared", "rooms", roomId), { recursive: true });
@@ -454,10 +462,12 @@ it("verifies signed review receipts when capabilityAuth is enabled", async () =>
   const id = created.taskId;
   const claimed = await space.claimTask({ taskId: id, agentId: "agent:h1:author" });
   const now = Date.now();
-  const promptSha = sha256Hex(prompt);
+  const promptSha = String(claimed.promptSha256);
+  const leaseId = String((claimed.lease as Record<string, unknown>).id);
+  const grantId = String((claimed.grant as Record<string, unknown>).grantId);
   const taskStart = signRunReceipt(identity, {
     receiptId: newReceiptId("start"), phase: "start", roomId, taskId: id, purpose: "task", hostId: "h1", agentId: "author",
-    actorId: "agent:h1:author", promptSha256: promptSha, issuedAt: now, expiresAt: now + 600_000,
+    actorId: "agent:h1:author", promptSha256: promptSha, leaseId, grantId, issuedAt: now, expiresAt: now + 600_000,
   });
   const resultInput = {
     taskId: id, summary: "delivered", origin: "agent", producedBy: "agent:h1:author", authors: ["agent:h1:author"],
@@ -468,19 +478,23 @@ it("verifies signed review receipts when capabilityAuth is enabled", async () =>
   const resultSha = hashResultCore(resultInput as Record<string, unknown>);
   const taskFinish = signRunReceipt(identity, {
     receiptId: newReceiptId("finish"), phase: "finish", startReceiptId: taskStart.receiptId, roomId, taskId: id, purpose: "task",
-    hostId: "h1", agentId: "author", actorId: "agent:h1:author", promptSha256: promptSha, resultSha256: resultSha,
-    issuedAt: now, expiresAt: now + 600_000,
+    hostId: "h1", agentId: "author", actorId: "agent:h1:author", promptSha256: promptSha, leaseId, grantId,
+    coreType: "result", resultSha256: resultSha, issuedAt: now, expiresAt: now + 600_000,
   });
-  await space.submitTask({ taskId: id, leaseId: String(claimed.lease?.id), result: resultInput, startReceipt: taskStart, runReceipt: taskFinish });
+  await space.startTask({ taskId: id, leaseId, grantId, startReceipt: taskStart });
+  await space.submitTask({ taskId: id, leaseId, result: resultInput, runReceipt: taskFinish });
   const reviewer = "agent:h2:reviewer";
   const assigned = await space.claimReview({ taskId: id, reviewer });
   const assignment = assigned.assignment as Record<string, unknown>;
+  const reviewLease = assignment.reviewLease as Record<string, unknown>;
+  const reviewLeaseId = String(reviewLease.leaseId);
+  const reviewGrantId = String(reviewLease.grantId);
   const criteria = [{ id: "AC-1", status: "pass", evidence: "checked" }];
   const reviewStart = signRunReceipt(identity, {
     receiptId: newReceiptId("start"), phase: "start", roomId, taskId: id, purpose: "review", hostId: "h2", agentId: "reviewer",
     actorId: reviewer, promptSha256: String(assignment.promptSha256), assignmentId: String(assignment.assignmentId),
     bundleSha256: String(assignment.bundleSha256), taskVersion: Number(assignment.taskVersion), resultVersion: 1,
-    issuedAt: now, expiresAt: now + 600_000,
+    leaseId: reviewLeaseId, grantId: reviewGrantId, issuedAt: now, expiresAt: now + 600_000,
   });
   const reviewCore = {
     taskId: id, reviewer, reviewerKind: "agent", assignmentId: String(assignment.assignmentId),
@@ -493,24 +507,26 @@ it("verifies signed review receipts when capabilityAuth is enabled", async () =>
     receiptId: newReceiptId("finish"), phase: "finish" as const, startReceiptId: reviewStart.receiptId, roomId, taskId: id,
     purpose: "review" as const, hostId: "h2", agentId: "reviewer", actorId: reviewer, promptSha256: String(assignment.promptSha256),
     assignmentId: String(assignment.assignmentId), bundleSha256: String(assignment.bundleSha256),
-    taskVersion: Number(assignment.taskVersion), resultVersion: 1, resultSha256: reviewCoreSha,
-    issuedAt: now, expiresAt: now + 600_000,
+    taskVersion: Number(assignment.taskVersion), resultVersion: 1, leaseId: reviewLeaseId, grantId: reviewGrantId,
+    coreType: "review" as const, resultSha256: reviewCoreSha, rawOutputSha256: null, issuedAt: now, expiresAt: now + 600_000,
   };
   const badFinish = signRunReceipt(identity, { ...reviewFinishFields, resultSha256: sha256Hex("tampered") });
   await expect(space.createReview({
-    taskId: id, reviewer, assignmentId: String(assignment.assignmentId), verdict: "approved", summary: "looks good", criteria,
-    startReceipt: reviewStart, runReceipt: badFinish,
+    taskId: id, reviewer, assignmentId: String(assignment.assignmentId), verdict: "approved", summary: "looks good", criteria, runReceipt: badFinish,
+  })).rejects.toMatchObject({ code: "conflict", message: expect.stringContaining("start-required") });
+  const started = await space.startReview({ taskId: id, assignmentId: String(assignment.assignmentId), leaseId: reviewLeaseId, grantId: reviewGrantId, startReceipt: reviewStart });
+  expect(started).toMatchObject({ ok: true, startReceiptId: reviewStart.receiptId });
+  await expect(space.createReview({
+    taskId: id, reviewer, assignmentId: String(assignment.assignmentId), verdict: "approved", summary: "looks good", criteria, runReceipt: badFinish,
   })).rejects.toMatchObject({ code: "conflict" });
   const reviewFinish = signRunReceipt(identity, reviewFinishFields);
   const approved = await space.createReview({
-    taskId: id, reviewer, assignmentId: String(assignment.assignmentId), verdict: "approved", summary: "looks good", criteria,
-    startReceipt: reviewStart, runReceipt: reviewFinish,
+    taskId: id, reviewer, assignmentId: String(assignment.assignmentId), verdict: "approved", summary: "looks good", criteria, runReceipt: reviewFinish,
   });
   expect(approved).toMatchObject({ ok: true, status: "done", reviewState: "approved" });
   const storedReview = await space.getReview({ taskId: id, reviewId: String((approved.review as Record<string, unknown>).id) });
   expect(storedReview).toMatchObject({ runReceiptId: reviewFinish.receiptId, reviewCoreSha256: reviewCoreSha });
 });
-
 it("claimTask returns a host-signed execution grant and leases its prompt hash", async () => {
   const space = new RoomSpace(home, "room_grant");
   const created = await space.createTask({ title: "Granted task", prompt: "Do granted work" });
