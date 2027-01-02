@@ -2,13 +2,31 @@ import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, ran
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-/** Deterministic JSON canonicalization (same shape as RFC 8785 for the JSON we sign). */
+/** Deterministic RFC 8785-style JSON canonicalization for signed payloads. */
 export function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return "[" + value.map(canonicalJson).join(",") + "]";
-  const record = value as Record<string, unknown>;
-  return "{" + Object.keys(record).filter(key => record[key] !== undefined).sort()
-    .map(key => JSON.stringify(key) + ":" + canonicalJson(record[key])).join(",") + "}";
+  const stack = new Set<object>();
+  const encode = (item: unknown): string => {
+    if (item === null) return "null";
+    const kind = typeof item;
+    if (kind === "number") {
+      if (!Number.isFinite(item)) throw new Error("non-finite-number");
+      return JSON.stringify(item);
+    }
+    if (kind === "boolean" || kind === "string") return JSON.stringify(item);
+    if (kind !== "object") throw new Error("unserializable-json-value");
+    const object = item as object;
+    if (stack.has(object)) throw new Error("cyclic-json-value");
+    stack.add(object);
+    try {
+      if (Array.isArray(item)) return "[" + item.map(entry => entry === undefined ? "null" : encode(entry)).join(",") + "]";
+      const record = item as Record<string, unknown>;
+      return "{" + Object.keys(record).filter(key => record[key] !== undefined).sort()
+        .map(key => JSON.stringify(key) + ":" + encode(record[key])).join(",") + "}";
+    } finally {
+      stack.delete(object);
+    }
+  };
+  return encode(value);
 }
 
 export function sha256Hex(value: string | Buffer): string {

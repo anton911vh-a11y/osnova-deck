@@ -47,3 +47,30 @@ it("canonicalizes nested objects and excludes receipt ids from resultCore hashes
   expect(hashResultCore(base)).toBe(hashResultCore({ ...base, runReceiptId: "rcpt-1", receiptId: "rcpt-2" }));
   expect(hashResultCore(base)).not.toBe(hashResultCore({ ...base, summary: "changed" }));
 });
+
+it("matches every JSON JCS vector from docs/test-vectors/jcs-v1.json", async () => {
+  const doc = JSON.parse(await readFile(new URL("../../../docs/test-vectors/jcs-v1.json", import.meta.url), "utf8")) as {
+    vectors: Array<{ name: string; canonical?: string; inputJson?: string; sha256?: string }>;
+  };
+  let checked = 0;
+  for (const vector of doc.vectors) {
+    let value: unknown;
+    try {
+      value = JSON.parse(vector.inputJson ?? vector.canonical ?? "");
+    } catch {
+      continue; // prompt-template vectors are text, not JSON
+    }
+    const canonical = canonicalJson(value);
+    if (vector.canonical) expect(canonical, vector.name).toBe(vector.canonical);
+    if (vector.sha256) expect(sha256Hex(canonical), vector.name).toBe(vector.sha256);
+    checked += 1;
+  }
+  expect(checked).toBeGreaterThanOrEqual(15);
+});
+
+it("enforces JCS negative rules and omits undefined object keys", () => {
+  expect(() => canonicalJson({ a: Number.NaN })).toThrow(/non-finite-number/);
+  expect(() => canonicalJson({ a: Number.POSITIVE_INFINITY })).toThrow(/non-finite-number/);
+  expect(canonicalJson({ a: 1, b: 2, c: undefined })).toBe("{\"a\":1,\"b\":2}");
+  expect(canonicalJson({ b: { d: 3, c: 2 }, a: 1 })).toBe("{\"a\":1,\"b\":{\"c\":2,\"d\":3}}");
+});

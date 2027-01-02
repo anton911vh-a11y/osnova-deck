@@ -7,7 +7,8 @@ import {
   type RoomManifestLimits, type RoomManifestPolicy, type RoomMessage,
 } from "@osnova-deck/protocol";
 import { HostError, record, string, optionalString } from "./util.ts";
-import { verifyRunReceipt, type SignedRunReceipt } from "./roomCrypto.ts";
+import { canonicalJson, verifyRunReceipt, type SignedRunReceipt } from "./roomCrypto.ts";
+import { renderReviewPrompt } from "./roomPrompts.ts";
 
 const TTL_LOCK = 300_000;
 const MIN_LEASE_MS = 30_000;
@@ -85,13 +86,6 @@ function safeName(value: string, field: string): string {
 function assertTaskId(value: string): string {
   if (!TASK_ID_PATTERN.test(value)) throw new HostError("bad-request", "Invalid taskId");
   return value;
-}
-
-function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return "[" + value.map(canonicalJson).join(",") + "]";
-  const record = value as Record<string, unknown>;
-  return "{" + Object.keys(record).sort().map(key => JSON.stringify(key) + ":" + canonicalJson(record[key])).join(",") + "}";
 }
 
 function actorKindOf(agent: string): "user" | "host" | "agent" | "service" | "system" {
@@ -933,7 +927,8 @@ export class RoomSpace {
         throw new HostError("conflict", "Review is already assigned");
       }
       const previousRound = typeof review.round === "number" ? review.round : 0;
-      const isNewResult = !review.assignmentId;
+      const assignedResultVersion = typeof review.assignedResultVersion === "number" ? review.assignedResultVersion : undefined;
+      const isNewResult = assignedResultVersion === undefined || assignedResultVersion !== resultVersion;
       const round = isNewResult ? Math.max(1, previousRound + 1) : previousRound;
       const reassignedCount = isNewResult ? 0 : (typeof review.reassignedCount === "number" ? review.reassignedCount : 0) + 1;
       if (!isNewResult && reassignedCount > 1) throw new HostError("conflict", "Reviewer reassignment limit reached");
@@ -942,18 +937,35 @@ export class RoomSpace {
         throw new HostError("bad-request", "ttlMs out of range");
       }
       const now = Date.now();
+      const assignmentId = `rasg-${randomUUID()}`;
+      const taskVersion = typeof base.version === "number" ? base.version : 0;
+      const bundleRef = typeof review.bundleRef === "string" ? review.bundleRef : "";
+      const bundleSha256 = typeof review.bundleSha256 === "string" ? review.bundleSha256 : "";
+      const bundleParts = bundleRef ? [bundleRef.split("/").pop() ?? bundleRef] : [];
+      const promptMetadata = {
+        artifactChecksums: (review.artifactChecksums ?? {}) as Record<string, string>,
+        assignmentId,
+        bundleRef,
+        bundleParts,
+        bundleSha256,
+        resultVersion,
+        taskVersion,
+      };
+      const { prompt, promptSha256 } = renderReviewPrompt(promptMetadata);
       const assignment = {
-        assignmentId: `rasg-${randomUUID()}`,
+        assignmentId,
         taskId,
         round,
         resultVersion,
-        taskVersion: typeof base.version === "number" ? base.version : 0,
+        taskVersion,
         reviewer,
         reviewerHostId: this.reviewerHostOf(reviewer),
         artifactChecksums: review.artifactChecksums ?? {},
-        bundleRef: review.bundleRef,
-        bundleSha256: review.bundleSha256,
-        promptSha256: review.bundleSha256,
+        bundleRef,
+        bundleParts,
+        bundleSha256,
+        prompt,
+        promptSha256,
         nonce: randomUUID(),
         issuedAt: now,
         expiresAt: now + rawTtl,
@@ -964,7 +976,8 @@ export class RoomSpace {
       await this.acquireLock(`review-${taskId}`, reviewer);
       const nextReview = {
         ...review, reviewer, state: "pending", round, reassignedCount,
-        assignmentId: assignment.assignmentId, resultVersion, taskVersion: assignment.taskVersion,
+        assignmentId: assignment.assignmentId, assignedResultVersion: resultVersion,
+        resultVersion, taskVersion: assignment.taskVersion,
         issuedAt: now, expiresAt: assignment.expiresAt,
       };
       const updated = { ...base, review: nextReview, version: (typeof base.version === "number" ? base.version : 0) + 1, updatedAt: now };

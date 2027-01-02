@@ -344,6 +344,11 @@ it("runs the required review flow: in_review, assignment, approved and rework ex
   await expect(space.claimReview({ taskId: one.id, reviewer: "agent:h1:author" })).rejects.toMatchObject({ code: "forbidden" });
   const claimedOne = await space.claimReview({ taskId: one.id, reviewer: "agent:h2:reviewer" });
   expect(claimedOne.assignment).toMatchObject({ round: 1, reviewer: "agent:h2:reviewer", resultVersion: 1 });
+  expect((await space.getTask({ taskId: one.id }))?.review).toMatchObject({ assignedResultVersion: 1, round: 1 });
+  const firstPrompt = String((claimedOne.assignment as any).prompt);
+  expect(firstPrompt).toContain("You are an independent reviewer.");
+  expect((claimedOne.assignment as any).promptSha256).toBe(sha256Hex(firstPrompt));
+  expect((claimedOne.assignment as any).promptSha256).not.toBe((claimedOne.assignment as any).bundleSha256);
   expect(claimedOne.bundle).toMatchObject({ task: { id: one.id } });
   await expect(space.createReview({ taskId: one.id, reviewer: "agent:h2:reviewer", assignmentId: String((claimedOne.assignment as any).assignmentId), verdict: "approved", criteria: [], summary: "ok" }))
     .rejects.toMatchObject({ code: "conflict" });
