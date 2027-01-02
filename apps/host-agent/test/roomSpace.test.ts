@@ -141,7 +141,7 @@ it("supports knowledge CRUD, cancelTask, room messages, events and serialized wr
   const events = await space.listEvents({ limit: 20 });
   expect(events.some(ev => ev.type === "task.cancelled")).toBe(true);
   expect(events.some(ev => ev.type === "knowledge.deleted")).toBe(true);
-  expect(events.some(ev => ev.type === "message.posted")).toBe(true);
+  expect(events.some(ev => ev.type === "message.created")).toBe(true);
 });
 
 it("serves a conservative legacy manifest and persists validated policy updates", async () => {
@@ -202,7 +202,7 @@ it("assigns room event seq/eventId and makes mutations idempotent by opId", asyn
   expect(await space.listTasks()).toHaveLength(1);
   await expect(space.dispatch("rooms.tasks.create", { title: "Different", opId: "op-create-1" }))
     .rejects.toMatchObject({ code: "conflict" });
-  await space.dispatch("rooms.tasks.create", { title: "Second" });
+  await space.dispatch("rooms.tasks.create", { title: "Second", opId: "op-create-2" });
   const events = await space.listEvents({ order: "asc" });
   expect(events.map(event => event.seq)).toEqual([1, 2]);
   expect(events.every(event => typeof event.eventId === "string" && event.eventId.length > 0)).toBe(true);
@@ -583,4 +583,33 @@ it("issues, grants and atomically consumes approvals for protected policy flags"
   // Reuse is rejected.
   await expect(space.setManifest({ manifestPatch: { policy: { allowOwnerConflictOverride: true } }, expectedVersion: 2, approvalId: (grant as any).approvalId, opId: "op-ap-7" }))
     .rejects.toMatchObject({ code: "conflict" });
+});
+
+it("heartbeats, releases and sweeps review leases", async () => {
+  const roomId = "room_leases";
+  const space = new RoomSpace(home, roomId);
+  const taskId = "rtask-000001";
+  const dir = join(home, "shared", "rooms", roomId);
+  await mkdir(join(dir, "tasks"), { recursive: true });
+  await mkdir(join(dir, "assignments", taskId), { recursive: true });
+  const now = Date.now();
+  await writeFile(join(dir, "tasks", taskId + ".json"), JSON.stringify({ id: taskId, title: "T", version: 1, status: "in_review", review: { state: "pending", assignmentId: "rasg-1", round: 1, resultVersion: 1 } }));
+  await writeFile(join(dir, "assignments", taskId, "rasg-1.json"), JSON.stringify({
+    assignmentId: "rasg-1", taskId, reviewer: "agent:h2:r", status: "active", expiresAt: now + 60_000,
+    reviewLease: { leaseId: "rlease-1", assignmentId: "rasg-1", taskId, holder: "agent:h2:r", handlerHostId: "h2", ttlMs: 60_000, expiresAt: now + 60_000, heartbeatBy: "agent", status: "active" },
+  }));
+
+  const hb = await space.heartbeatReview({ taskId, assignmentId: "rasg-1", ttlMs: 120_000 });
+  expect(hb).toMatchObject({ ok: true });
+  expect((hb as any).lease.expiresAt).toBeGreaterThan(now + 60_000);
+
+  const rel = await space.releaseReview({ taskId, assignmentId: "rasg-1" });
+  expect(rel).toMatchObject({ released: true });
+
+  await writeFile(join(dir, "assignments", taskId, "rasg-2.json"), JSON.stringify({
+    assignmentId: "rasg-2", taskId, reviewer: "agent:h2:r2", status: "active", expiresAt: now - 1000,
+    reviewLease: { leaseId: "rlease-2", assignmentId: "rasg-2", taskId, holder: "agent:h2:r2", handlerHostId: "h2", ttlMs: 60_000, expiresAt: now - 1000, heartbeatBy: "agent", status: "active" },
+  }));
+  const sweep = await space.sweepReviews({ taskId });
+  expect((sweep as any).expired).toContain("rasg-2");
 });

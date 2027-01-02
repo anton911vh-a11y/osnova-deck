@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { appendFile, mkdir, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, open, readFile, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { basename, join, resolve, sep } from "node:path";
 import {
   ROOM_MANIFEST_FEATURES, ROOM_MANIFEST_LIMITS, ROOM_MANIFEST_POLICY, ROOM_PROTOCOL_VERSION,
@@ -423,7 +423,7 @@ export class RoomSpace {
   private async readQueue(): Promise<Record<string, unknown>[]> {
     try {
       const text = await readFile(this.queuePath(), "utf8");
-      return text.split("\n").filter(line => line.trim()).flatMap(line => {
+      return text.split(/\r?\n/).filter(line => line.trim()).flatMap(line => {
         try {
           const parsed = JSON.parse(line) as unknown;
           return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? [parsed as Record<string, unknown>] : [];
@@ -823,6 +823,91 @@ export class RoomSpace {
     });
   }
 
+  /** rooms.reviews.heartbeat: extend an active review lease. */
+  async heartbeatReview(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.serialize(async () => {
+      await this.ensure();
+      const taskId = assertTaskId(string(payload.taskId, "taskId"));
+      const assignmentId = string(payload.assignmentId, "assignmentId");
+      const leaseId = optionalString(payload.leaseId, "leaseId");
+      const assignment = await this.readJson<Record<string, unknown>>(this.path("assignments", taskId, assignmentId + ".json"));
+      if (!assignment || assignment.status !== "active") throw new HostError("conflict", "Assignment is not active");
+      const lease = assignment.reviewLease && typeof assignment.reviewLease === "object" ? assignment.reviewLease as Record<string, unknown> : undefined;
+      if (!lease) throw new HostError("conflict", "Review lease missing");
+      if (leaseId && lease.leaseId !== leaseId) throw new HostError("conflict", "Review lease mismatch");
+      if (typeof lease.expiresAt === "number" && lease.expiresAt < Date.now()) throw new HostError("conflict", "Review lease expired");
+      const ttlMs = payload.ttlMs === undefined ? (typeof lease.ttlMs === "number" ? lease.ttlMs : 600_000) : payload.ttlMs;
+      if (typeof ttlMs !== "number" || !Number.isInteger(ttlMs) || ttlMs < 30_000 || ttlMs > 1_800_000) throw new HostError("bad-request", "ttlMs out of range");
+      const now = Date.now();
+      const nextLease = { ...lease, ttlMs, expiresAt: now + ttlMs, heartbeatAt: now };
+      await this.writeJsonAtomic(this.path("assignments", taskId, assignmentId + ".json"), { ...assignment, reviewLease: nextLease, expiresAt: nextLease.expiresAt });
+      const base = await this.loadBaseTask(taskId);
+      if (base.review && typeof base.review === "object") {
+        const review = base.review as Record<string, unknown>;
+        await this.writeTaskRecord({ ...base, review: { ...review, reviewLease: nextLease, expiresAt: nextLease.expiresAt } });
+      }
+      return { ok: true, taskId, assignmentId, lease: nextLease, expiresAt: nextLease.expiresAt };
+    });
+  }
+
+  /** rooms.reviews.release: release an active review lease and its assignment. */
+  async releaseReview(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.serialize(async () => {
+      await this.ensure();
+      const taskId = assertTaskId(string(payload.taskId, "taskId"));
+      const assignmentId = string(payload.assignmentId, "assignmentId");
+      const assignment = await this.readJson<Record<string, unknown>>(this.path("assignments", taskId, assignmentId + ".json"));
+      if (!assignment || assignment.status === "released") throw new HostError("conflict", "Assignment is not active");
+      const now = Date.now();
+      const lease = assignment.reviewLease && typeof assignment.reviewLease === "object" ? assignment.reviewLease as Record<string, unknown> : undefined;
+      await this.writeJsonAtomic(this.path("assignments", taskId, assignmentId + ".json"), {
+        ...assignment, status: "released", releasedAt: now,
+        ...(lease ? { reviewLease: { ...lease, status: "released" } } : {}),
+      });
+      const base = await this.loadBaseTask(taskId);
+      if (base.review && typeof base.review === "object") {
+        const review = base.review as Record<string, unknown>;
+        await this.writeTaskRecord({ ...base, review: { ...review, reviewLease: lease ? { ...lease, status: "released" } : review.reviewLease } });
+      }
+      await this.releaseLock(`review-${taskId}`);
+      await this.appendEvent("review.released", String(lease?.holder ?? assignment.reviewer ?? "system"), taskId, { assignmentId });
+      return { ok: true, taskId, assignmentId, released: true };
+    });
+  }
+
+  /** rooms.reviews.sweep: expire stale review leases (lazy / command-driven). */
+  async sweepReviews(payload: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    return this.serialize(async () => {
+      await this.ensure();
+      const taskId = optionalString(payload.taskId, "taskId");
+      const tasks = taskId ? [assertTaskId(taskId)] : await this.listTaskIds();
+      const expired: string[] = [];
+      const now = Date.now();
+      for (const id of tasks) {
+        let entries: string[];
+        try { entries = await readdir(this.path("assignments", id)); } catch { continue; }
+        for (const file of entries) {
+          if (!file.endsWith(".json")) continue;
+          const assignment = await this.readJson<Record<string, unknown>>(this.path("assignments", id, file));
+          if (!assignment || assignment.status !== "active") continue;
+          const lease = assignment.reviewLease as Record<string, unknown> | undefined;
+          if (!lease || typeof lease.expiresAt !== "number" || lease.expiresAt >= now) continue;
+          await this.writeJsonAtomic(this.path("assignments", id, file), { ...assignment, status: "expired", reviewLease: { ...lease, status: "expired" } });
+          await this.releaseLock(`review-${id}`);
+          expired.push(String(assignment.assignmentId));
+        }
+      }
+      return { ok: true, expired };
+    });
+  }
+
+  private async listTaskIds(): Promise<string[]> {
+    try {
+      const files = await readdir(this.path("tasks"));
+      return files.filter(f => /^rtask-\d{6}\.json$/.test(f)).map(f => f.slice(0, -5));
+    } catch { return []; }
+  }
+
   /** rooms.reviews.start: validate the reviewer start receipt against its assignment and reviewLease. */
   async startReview(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
     return this.serialize(async () => {
@@ -1117,7 +1202,12 @@ export class RoomSpace {
       if (reviewer === base.assignee || reviewer === storedResult.producedBy || authors.includes(reviewer)) {
         throw new HostError("forbidden", "Reviewer must be independent from the author");
       }
-      if (review.assignmentId && review.resultVersion === resultVersion && payload.reassign !== true) {
+      let activeAssignment = false;
+      if (review.assignmentId) {
+        const existing = await this.readJson<Record<string, unknown>>(this.path("assignments", taskId, `${review.assignmentId}.json`));
+        activeAssignment = Boolean(existing && existing.status === "active");
+      }
+      if (review.assignmentId && activeAssignment && review.resultVersion === resultVersion && payload.reassign !== true) {
         throw new HostError("conflict", "Review is already assigned");
       }
       const previousRound = typeof review.round === "number" ? review.round : 0;
@@ -1642,7 +1732,7 @@ export class RoomSpace {
         createdAt: Date.now(),
       };
       await writeFile(this.messagesPath(), JSON.stringify(message) + "\n", { flag: "a" });
-      await this.appendEvent("message.posted", authorName, taskId, {
+      await this.appendEvent("message.created", authorName, taskId, {
         kind, preview: text.length > 120 ? text.slice(0, 117) + "…" : text,
       });
       return message;
@@ -1688,25 +1778,45 @@ export class RoomSpace {
 
   async listEvents(payload: Record<string, unknown> = {}): Promise<RoomEvent[]> {
     const limit = clampLimit(payload.limit, 100, 300);
-    const lines = await this.readTailLines(this.path("events", "events.jsonl"), 512 * 1024);
-    const events = lines.flatMap(line => {
+    const lines = await this.readAllLines(this.path("events", "events.jsonl"));
+    const parsed = lines.flatMap((line, index) => {
       try {
-        const parsed = JSON.parse(line) as RoomEvent;
-        return parsed && typeof parsed.type === "string" && typeof parsed.ts === "number" ? [parsed] : [];
+        const event = JSON.parse(line) as RoomEvent;
+        if (!event || typeof event.type !== "string" || typeof event.ts !== "number") return [];
+        if ((event.seq === undefined || event.seq === 0) && !event.eventId) {
+          event.eventId = "legacy-" + String(index + 1).padStart(6, "0");
+        }
+        return [event];
       } catch {
         return [];
       }
     });
+    // Deduplicate by (seq, eventId).
+    const seen = new Set<string>();
+    const events: RoomEvent[] = [];
+    for (const event of parsed) {
+      const key = String(event.seq ?? 0) + ":" + (event.eventId ?? "");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      events.push(event);
+    }
     const afterSeq = typeof payload.afterSeq === "number" && Number.isFinite(payload.afterSeq) ? payload.afterSeq : undefined;
     const afterTs = typeof payload.afterTs === "number" && Number.isFinite(payload.afterTs) ? payload.afterTs : undefined;
     const afterEventId = typeof payload.afterEventId === "string" ? payload.afterEventId : undefined;
     let filtered = events;
     if (afterSeq !== undefined) filtered = filtered.filter(event => (event.seq ?? 0) > afterSeq);
     if (afterTs !== undefined) {
-      filtered = filtered.filter(event => event.ts > afterTs || (event.ts === afterTs && Boolean(afterEventId) && event.eventId === afterEventId));
+      filtered = filtered.filter(event => event.ts > afterTs || (event.ts === afterTs && afterEventId !== undefined && (event.eventId ?? "") > afterEventId));
     }
     const ascending = payload.order === "asc" || (afterSeq !== undefined && payload.order === undefined);
     return ascending ? filtered.slice(0, limit) : filtered.slice(-limit).reverse();
+  }
+
+  private async readAllLines(file: string): Promise<string[]> {
+    try {
+      const text = await readFile(file, "utf8");
+      return text.split(/\r?\n/);
+    } catch { return []; }
   }
 
   /** A legacy room without manifest.json behaves exactly like v0.0.45 (reviewMode=off, schemaVersion=1). */
@@ -1930,8 +2040,9 @@ export class RoomSpace {
   /** Idempotent mutation wrapper: an opId replay returns the stored result; a different payload is a conflict. */
   async dispatch(cmd: string, payload: Record<string, unknown>): Promise<unknown> {
     const name = cmd.replace(/^rooms\./, "");
-    const mutating = /^(tasks\.(create|claim|start|finish|cancel|heartbeat|release|sweep|submit)|reviews\.(claim|start|create)|knowledge\.(publish|delete)|messages\.post|team\.set|agents\.sync|manifest\.set|artifacts\.store|keys\.sync|approvals\.(request|grant))$/.test(name);
+    const mutating = /^(tasks\.(create|claim|start|finish|cancel|release|submit)|reviews\.(claim|start|create|release)|knowledge\.(publish|delete)|messages\.post|team\.set|agents\.sync|manifest\.set|artifacts\.store|keys\.sync|approvals\.(request|grant))$/.test(name);
     const opId = typeof payload.opId === "string" && payload.opId.trim() ? payload.opId.trim() : undefined;
+    if (mutating && !opId) throw new HostError("bad-request", "opId-required");
     const payloadSha256 = opId ? createHash("sha256").update(canonicalJson({ ...payload, opId: undefined }), "utf8").digest("hex") : "";
     if (mutating && opId) {
       const previous = await this.findOp(opId);
@@ -1959,6 +2070,9 @@ export class RoomSpace {
       case "tasks.submit": return this.submitTask(payload);
       case "reviews.claim": return this.claimReview(payload);
       case "reviews.start": return this.startReview(payload);
+      case "reviews.heartbeat": return this.heartbeatReview(payload);
+      case "reviews.release": return this.releaseReview(payload);
+      case "reviews.sweep": return this.sweepReviews(payload);
       case "reviews.create": return this.createReview(payload);
       case "reviews.list": return this.listReviews(payload);
       case "reviews.get": return this.getReview(payload);
