@@ -1,6 +1,6 @@
 {
   "name": "@osnova-deck/client-desktop",
-  "version": "0.0.46",
+  "version": "0.0.55",
   "private": true,
   "description": "OSnova-deck Desktop — настольный клиент для управления AI-агентами на удалённых компьютерах (macOS, Windows, Linux)",
   "author": "OSnova-deck",
@@ -19,7 +19,7 @@
     "dist:linux": "npm run build && electron-builder --config electron-builder.yml --linux"
   },
   "dependencies": {
-    "@osnova-deck/protocol": "0.0.46",
+    "@osnova-deck/protocol": "0.0.55",
     "electron-updater": "^6.8.11",
     "ws": "^8.18.0"
   },

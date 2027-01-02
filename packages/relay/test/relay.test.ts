@@ -529,12 +529,12 @@ describe("relay API and tunnel", () => {
     expect(await apkRes.text()).toBe("PK-APK-TEST");
 
     const health = await body<{ ok: boolean; version: string; appVersion: string }>(await env.api("/v1/healthz"));
-    expect(health).toMatchObject({ ok: true, version: "1.0.0", appVersion: "0.0.46" });
+    expect(health).toMatchObject({ ok: true, version: "1.0.0", appVersion: "0.0.55" });
 
     // Installers, host bundles and version metadata are public downloads; only the APK stays gated.
     const verRes = await env.api("/download/version.json");
     expect(verRes.status).toBe(200);
-    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.46", versionCode: 46, githubRepo: "anton911vh-a11y/osnova-deck", apkSize: 11 });
+    expect(await body(verRes)).toMatchObject({ appVersion: "0.0.55", versionCode: 55, githubRepo: "anton911vh-a11y/osnova-deck", apkSize: 11 });
 
     const psRes = await env.api("/download/install-windows.ps1");
     expect(psRes.status).toBe(200);
@@ -1712,7 +1712,7 @@ describe("relay API and tunnel", () => {
     const owner = await env.register({ email: "qr-owner@example.com", password: "correct horse battery staple", displayName: "QR Owner" });
 
     const startRes = await env.api("/v1/pairing/host-sessions", "POST", {
-      host: { name: "Studio Mac", platform: "darwin-arm64", version: "0.0.46", agents: [] },
+      host: { name: "Studio Mac", platform: "darwin-arm64", version: "0.0.55", agents: [] },
     });
     expect(startRes.status).toBe(201);
     const started = await body<{ sessionId: string; code: string; pollSecret: string; connectUrl: string; deepLink: string }>(startRes);

@@ -43,8 +43,8 @@ describe("Relay Tunnel heartbeat", () => {
     client.send(JSON.stringify({
       type: "hello",
       hostId: "h_test",
-      version: "0.0.46",
-      host: { name: "Test", platform: "darwin-arm64", version: "0.0.46", agents: [] },
+      version: "0.0.55",
+      host: { name: "Test", platform: "darwin-arm64", version: "0.0.55", agents: [] },
     }));
 
     // Keep sending normal WS pings (no JSON pong!) longer than multiple heartbeatMs intervals.

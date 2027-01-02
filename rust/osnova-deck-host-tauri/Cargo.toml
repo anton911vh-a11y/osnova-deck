@@ -1,6 +1,6 @@
 [package]
 name = "osnova-deck-host-tauri"
-version = "0.0.46"
+version = "0.0.55"
 edition = "2021"
 description = "Tauri v2 desktop shell for OSnova-deck Host (replaces ~120MB Electron bundle)"
 
