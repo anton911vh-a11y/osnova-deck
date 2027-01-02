@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { RoomSpace } from "../src/roomSpace.ts";
-import { canonicalJson, hashResultCore, loadOrCreateHostIdentity, newReceiptId, sha256Hex, signRunReceipt } from "../src/roomCrypto.ts";
+import { canonicalJson, hashResultCore, loadOrCreateHostIdentity, newReceiptId, sha256Hex, signRunReceipt, verifyHostPayload } from "../src/roomCrypto.ts";
 
 let home: string;
 beforeEach(async () => {
@@ -349,6 +349,10 @@ it("runs the required review flow: in_review, assignment, approved and rework ex
   expect(firstPrompt).toContain("You are an independent reviewer.");
   expect((claimedOne.assignment as any).promptSha256).toBe(sha256Hex(firstPrompt));
   expect((claimedOne.assignment as any).promptSha256).not.toBe((claimedOne.assignment as any).bundleSha256);
+  const reviewGrant = claimedOne.grant as Record<string, unknown>;
+  const { signature: reviewGrantSig, ...reviewGrantBody } = reviewGrant;
+  expect(verifyHostPayload((await loadOrCreateHostIdentity(home)).publicKey, reviewGrantBody, String(reviewGrantSig))).toBe(true);
+  expect(reviewGrant).toMatchObject({ schemaVersion: "grant.v1", kind: "review", taskId: one.id, assignmentId: (claimedOne.assignment as any).assignmentId, reviewer: "agent:h2:reviewer", promptSha256: (claimedOne.assignment as any).promptSha256, leaseId: (claimedOne.assignment as any).reviewLease.leaseId });
   expect(claimedOne.bundle).toMatchObject({ task: { id: one.id } });
   await expect(space.createReview({ taskId: one.id, reviewer: "agent:h2:reviewer", assignmentId: String((claimedOne.assignment as any).assignmentId), verdict: "approved", criteria: [], summary: "ok" }))
     .rejects.toMatchObject({ code: "conflict" });
@@ -369,6 +373,11 @@ it("runs the required review flow: in_review, assignment, approved and rework ex
   expect(firstReview).toMatchObject({ status: "changes_requested", reviewState: "changes_requested" });
   const reclaimed = await space.claimTask({ taskId: two.id, agentId: "agent:h1:author" });
   expect(reclaimed.ok).toBe(true);
+  expect(reclaimed.prompt).toContain("### REWORK");
+  expect(reclaimed.prompt).toContain("<<<REWORK_JSON");
+  expect(reclaimed.prompt).toContain('"reviewId":"rev-');
+  expect(reclaimed.promptSha256).toBe(sha256Hex(String(reclaimed.prompt)));
+  expect(reclaimed.promptSha256).not.toBe(sha256Hex("Do two"));
   const resubmitted = await space.submitTask({ taskId: two.id, leaseId: String(reclaimed.lease?.id), agentId: "agent:h1:author", result: { summary: "fixed", authors: ["agent:h1:author"] } });
   expect(resubmitted).toMatchObject({ status: "in_review", resultVersion: 2 });
   const secondAssignment = await space.claimReview({ taskId: two.id, reviewer: "agent:h2:reviewer" });
@@ -500,4 +509,26 @@ it("verifies signed review receipts when capabilityAuth is enabled", async () =>
   expect(approved).toMatchObject({ ok: true, status: "done", reviewState: "approved" });
   const storedReview = await space.getReview({ taskId: id, reviewId: String((approved.review as Record<string, unknown>).id) });
   expect(storedReview).toMatchObject({ runReceiptId: reviewFinish.receiptId, reviewCoreSha256: reviewCoreSha });
+});
+
+it("claimTask returns a host-signed execution grant and leases its prompt hash", async () => {
+  const space = new RoomSpace(home, "room_grant");
+  const created = await space.createTask({ title: "Granted task", prompt: "Do granted work" });
+  const claimed = await space.claimTask({ taskId: created.taskId, agentId: "agent:h1:codex" });
+  expect(claimed.ok).toBe(true);
+  const identity = await loadOrCreateHostIdentity(home);
+  const grant = claimed.grant as Record<string, unknown>;
+  const { signature, ...grantBody } = grant;
+  expect(verifyHostPayload(identity.publicKey, grantBody, String(signature))).toBe(true);
+  expect(grant).toMatchObject({
+    schemaVersion: "grant.v1", kind: "execution", roomId: "room_grant", taskId: created.taskId,
+    leaseId: (claimed.lease as Record<string, unknown>).id, actorId: "agent:h1:codex", hostId: "h1",
+    agentId: "codex", promptSha256: claimed.promptSha256, keyId: identity.keyId,
+  });
+  expect(claimed.prompt).toBe("Do granted work");
+  expect(claimed.promptSha256).toBe(sha256Hex("Do granted work"));
+  expect((claimed.lease as Record<string, unknown>).promptSha256).toBe(claimed.promptSha256);
+  expect((claimed.lease as Record<string, unknown>).grantId).toBe(grant.grantId);
+  const tampered = { ...grantBody, promptSha256: sha256Hex("another prompt") };
+  expect(verifyHostPayload(identity.publicKey, tampered, String(signature))).toBe(false);
 });

@@ -7,8 +7,8 @@ import {
   type RoomManifestLimits, type RoomManifestPolicy, type RoomMessage,
 } from "@osnova-deck/protocol";
 import { HostError, record, string, optionalString } from "./util.ts";
-import { canonicalJson, verifyRunReceipt, type SignedRunReceipt } from "./roomCrypto.ts";
-import { renderReviewPrompt } from "./roomPrompts.ts";
+import { canonicalJson, loadOrCreateHostIdentity, signHostPayload, verifyRunReceipt, type SignedRunReceipt } from "./roomCrypto.ts";
+import { renderReviewPrompt, renderReworkBlock } from "./roomPrompts.ts";
 
 const TTL_LOCK = 300_000;
 const MIN_LEASE_MS = 30_000;
@@ -198,6 +198,7 @@ interface RoomTeam {
 
 export class RoomSpace {
   private readonly root: string;
+  private readonly home: string;
   private chain: Promise<unknown> = Promise.resolve();
 
   constructor(
@@ -205,6 +206,7 @@ export class RoomSpace {
     readonly roomId: string,
   ) {
     if (!ROOM_ID_PATTERN.test(roomId)) throw new HostError("bad-request", "Invalid roomId");
+    this.home = home;
     this.root = join(home, "shared", "rooms", roomId);
   }
 
@@ -460,7 +462,7 @@ export class RoomSpace {
   }
 
   /** Взять задачу в работу (advisory lock). Повторный claim тем же исполнителем — новая попытка. */
-  async claimTask(payload: Record<string, unknown>): Promise<{ ok: boolean; taskId: string; attempts?: number; lease?: Record<string, unknown>; taskVersion?: number; reason?: string; dependencies?: string[]; holder?: string }> {
+  async claimTask(payload: Record<string, unknown>): Promise<{ ok: boolean; taskId: string; attempts?: number; lease?: Record<string, unknown>; taskVersion?: number; reason?: string; dependencies?: string[]; holder?: string; grant?: Record<string, unknown>; prompt?: string; promptSha256?: string }> {
     return this.serialize(async () => {
       const taskId = assertTaskId(string(payload.taskId, "taskId"));
       const agentId = optionalString(payload.agentId, "agentId") ?? "system";
@@ -506,13 +508,31 @@ export class RoomSpace {
       }
       const attempts = (typeof base.attempts === "number" ? base.attempts : 0) + 1;
       const taskVersion = (typeof base.version === "number" ? base.version : 0) + 1;
-      const dispatchPromptSha256 = createHash("sha256").update(String(base.prompt ?? base.title ?? ""), "utf8").digest("hex");
+      const promptTemplate = String(base.prompt ?? base.title ?? "");
+      let effectivePrompt = promptTemplate;
+      const reviewState = base.review && typeof base.review === "object" ? base.review as Record<string, unknown> : undefined;
+      if (reviewState?.state === "changes_requested") {
+        const reviewIndex = await this.readReviewIndex(taskId);
+        const lastReview = reviewIndex.reviews[reviewIndex.reviews.length - 1];
+        if (lastReview) {
+          effectivePrompt = promptTemplate + renderReworkBlock({
+            criteria: Array.isArray(lastReview.criteria) ? lastReview.criteria : [],
+            findings: Array.isArray(lastReview.findings) ? lastReview.findings : [],
+            reviewId: String(lastReview.id ?? ""),
+            reviewSha256: String(lastReview.reviewCoreSha256 ?? ""),
+            summary: String(lastReview.summary ?? ""),
+          });
+        }
+      }
+      const promptSha256 = createHash("sha256").update(effectivePrompt, "utf8").digest("hex");
+      const dispatchPromptSha256 = promptSha256;
       const rawTtl = payload.ttlMs === undefined ? DEFAULT_LEASE_MS : payload.ttlMs;
       if (typeof rawTtl !== "number" || !Number.isInteger(rawTtl) || rawTtl < MIN_LEASE_MS || rawTtl > MAX_LEASE_MS) {
         await this.releaseLock(`task-${taskId}`);
         throw new HostError("bad-request", "ttlMs out of range");
       }
       const now = Date.now();
+      const grantId = `grant-${randomUUID()}`;
       const lease = {
         id: `lease-${randomUUID()}`,
         kind: payload.leaseKind === "orchestration" ? "orchestration" : "execution",
@@ -522,7 +542,19 @@ export class RoomSpace {
         expiresAt: now + rawTtl,
         heartbeatBy: "agent",
         startedAt: now,
+        promptSha256,
+        grantId,
       };
+      const hostIdentity = await loadOrCreateHostIdentity(this.home);
+      const actorMatch = /^agent:([^:]+):(.+)$/.exec(agentId);
+      const grantHostId = actorMatch ? actorMatch[1] : agentId;
+      const grantAgentId = actorMatch ? actorMatch[2] : agentId;
+      const grantBody = {
+        schemaVersion: "grant.v1", kind: "execution", grantId, roomId: this.roomId, taskId,
+        leaseId: lease.id, actorId: agentId, hostId: grantHostId, agentId: grantAgentId,
+        promptSha256, issuedAt: now, expiresAt: lease.expiresAt, nonce: randomUUID(), keyId: hostIdentity.keyId,
+      };
+      const grant = { ...grantBody, signature: signHostPayload(hostIdentity, grantBody) };
       const updated = {
         ...base,
         status: "in_progress",
@@ -538,8 +570,8 @@ export class RoomSpace {
       await this.writeJsonAtomic(this.path("tasks", `${taskId}.json`),
         { ...updated, spec: base.spec ?? base.prompt ?? base.title ?? taskId, result: base.result ?? null });
       await this.upsertQueue(updated);
-      await this.appendEvent("task.claimed", assigneeName ?? agentId, taskId, { attempts, assignee: agentId, leaseId: lease.id, expiresAt: lease.expiresAt });
-      return { ok: true, taskId, attempts, lease, taskVersion };
+      await this.appendEvent("task.claimed", assigneeName ?? agentId, taskId, { attempts, assignee: agentId, leaseId: lease.id, grantId, expiresAt: lease.expiresAt });
+      return { ok: true, taskId, attempts, lease, taskVersion, grant, prompt: effectivePrompt, promptSha256 };
     });
   }
 
@@ -699,7 +731,8 @@ export class RoomSpace {
       if (receipt.roomId !== this.roomId || receipt.taskId !== base.id) throw new HostError("forbidden", label + " receipt is bound to another room/task");
       if (receipt.actorId !== actorId) throw new HostError("forbidden", label + " receipt actor mismatch");
       if (receipt.purpose !== "task") throw new HostError("forbidden", label + " receipt purpose mismatch");
-      if (receipt.promptSha256 !== String(base.dispatchPromptSha256 ?? "")) throw new HostError("conflict", label + " receipt prompt hash mismatch");
+      const expectedPromptSha256 = String((base.lease as Record<string, unknown> | undefined)?.promptSha256 ?? base.dispatchPromptSha256 ?? "");
+      if (receipt.promptSha256 !== expectedPromptSha256) throw new HostError("conflict", label + " receipt prompt hash mismatch");
     }
     if (start.phase !== "start" || finish.phase !== "finish") throw new HostError("forbidden", "Receipt phase mismatch");
     if (finish.startReceiptId !== start.receiptId) throw new HostError("conflict", "Finish receipt is not linked to start receipt");
@@ -952,6 +985,11 @@ export class RoomSpace {
         taskVersion,
       };
       const { prompt, promptSha256 } = renderReviewPrompt(promptMetadata);
+      const reviewLeaseId = `rlease-${randomUUID()}`;
+      const reviewLease = {
+        leaseId: reviewLeaseId, assignmentId, taskId, holder: reviewer, handlerHostId: this.reviewerHostOf(reviewer),
+        ttlMs: rawTtl, expiresAt: now + rawTtl, heartbeatBy: "agent", status: "active",
+      };
       const assignment = {
         assignmentId,
         taskId,
@@ -966,6 +1004,7 @@ export class RoomSpace {
         bundleSha256,
         prompt,
         promptSha256,
+        reviewLease,
         nonce: randomUUID(),
         issuedAt: now,
         expiresAt: now + rawTtl,
@@ -977,17 +1016,26 @@ export class RoomSpace {
       const nextReview = {
         ...review, reviewer, state: "pending", round, reassignedCount,
         assignmentId: assignment.assignmentId, assignedResultVersion: resultVersion,
-        resultVersion, taskVersion: assignment.taskVersion,
+        resultVersion, taskVersion: assignment.taskVersion, reviewLease,
         issuedAt: now, expiresAt: assignment.expiresAt,
       };
       const updated = { ...base, review: nextReview, version: (typeof base.version === "number" ? base.version : 0) + 1, updatedAt: now };
       await this.writeTaskRecord(updated);
+      const hostIdentity = await loadOrCreateHostIdentity(this.home);
+      const grantBody = {
+        schemaVersion: "grant.v1", kind: "review", grantId: `grant-${randomUUID()}`, roomId: this.roomId, taskId,
+        assignmentId, leaseId: reviewLeaseId, reviewer, reviewerHostId: assignment.reviewerHostId,
+        bundleRef, bundleParts, bundleSha256, taskVersion, resultVersion,
+        artifactChecksums: assignment.artifactChecksums, promptSha256, issuedAt: now, expiresAt: now + rawTtl,
+        nonce: randomUUID(), keyId: hostIdentity.keyId,
+      };
+      const grant = { ...grantBody, signature: signHostPayload(hostIdentity, grantBody) };
       await this.appendEvent("review.assigned", reviewer, taskId, { assignmentId: assignment.assignmentId, round, reassignedCount });
       let bundle: unknown = null;
       if (typeof review.bundleRef === "string") {
         try { bundle = JSON.parse(await readFile(this.resolveResultPath(taskId, review.bundleRef), "utf8")); } catch { bundle = null; }
       }
-      return { ok: true, assignment, bundle };
+      return { ok: true, assignment, bundle, grant, prompt, promptSha256 };
     });
   }
 
