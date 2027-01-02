@@ -1,3 +1,4 @@
+import { createPublicKey, verify } from "node:crypto";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -73,4 +74,11 @@ it("enforces JCS negative rules and omits undefined object keys", () => {
   expect(() => canonicalJson({ a: Number.POSITIVE_INFINITY })).toThrow(/non-finite-number/);
   expect(canonicalJson({ a: 1, b: 2, c: undefined })).toBe("{\"a\":1,\"b\":2}");
   expect(canonicalJson({ b: { d: 3, c: 2 }, a: 1 })).toBe("{\"a\":1,\"b\":{\"c\":2,\"d\":3}}");
+});
+
+it("verifies the shared ed25519-test-key vector", async () => {
+  const doc = JSON.parse(await readFile(new URL("../../../docs/test-vectors/jcs-v1.json", import.meta.url), "utf8"));
+  const vector = JSON.parse(doc.vectors.find((item: { name: string }) => item.name === "ed25519-test-key").canonical);
+  const key = createPublicKey({ key: Buffer.from(vector.publicKeySpkiBase64, "base64"), format: "der", type: "spki" });
+  expect(verify(null, Buffer.from(vector.message, "utf8"), key, Buffer.from(vector.signatureBase64, "base64"))).toBe(true);
 });

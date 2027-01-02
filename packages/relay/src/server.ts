@@ -22,6 +22,7 @@ import { proxyHeaders, proxyHttp, proxyWs } from "./proxy.ts";
 import { digest, equal, expires, isLive, Store, type Host, type HostBindingState, type StoredLeaderRun } from "./store.ts";
 import { LeaderEngine, type LeaderStartResult, type LeaderTaskSpec } from "./leader.ts";
 import { RelayLifecycle, type LeaderRunRecord } from "./lifecycle.ts";
+import { loadOrCreateRelayIdentity } from "./relayKeys.ts";
 import { pruneHostFromRoom, Rooms } from "./rooms.ts";
 import { Tasks } from "./tasks.ts";
 import { Tunnel } from "./tunnel.ts";
@@ -229,6 +230,7 @@ export async function createRelayServer(options: RelayOptions) {
   let origin = options.publicUrl ? publicOrigin(options.publicUrl) : undefined;
   const store = new Store(options.dataDir, options.secret);
   const lifecycle = new RelayLifecycle(join(options.dataDir, "relay-data"));
+  const relayIdentity = loadOrCreateRelayIdentity(options.dataDir);
   const tasks = new Tasks(store);
   const rooms = new Rooms(store, id => Boolean(tunnels.get(id)?.online));
   const limits = new RateLimits();
@@ -1966,6 +1968,7 @@ export async function createRelayServer(options: RelayOptions) {
             tunnel.send({
               type: "hello-ok", publicUrl: origin!.origin, relayHost: origin!.host,
               uiMountBase: uiMountFor(host.id), serverTime: nowIso(),
+              relayKeyId: relayIdentity.keyId, relayPublicKey: relayIdentity.publicKey,
             });
             log(`Host ${host.id} connected`);
             setImmediate(() => {

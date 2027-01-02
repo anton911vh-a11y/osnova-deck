@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { expect, it } from "vitest";
 import { buildReviewBundle } from "../src/roomBundle.ts";
 import { canonicalJson, sha256Hex } from "../src/roomCrypto.ts";
@@ -26,4 +27,14 @@ it("splits into multiple base64 parts and reconstructs exactly", () => {
   expect(JSON.parse(reconstructed)).toEqual(built.bundle);
   const expected = sha256Hex("osnova-review-bundle-v1\n" + built.parts.map(p => p.partSha256 + "\n").join(""));
   expect(built.bundleSha256).toBe(expected);
+});
+
+it("matches the shared bundle-multipart vector (reconstruction + bundleSha256)", async () => {
+  const doc = JSON.parse(await readFile(new URL("../../../docs/test-vectors/jcs-v1.json", import.meta.url), "utf8"));
+  const vector = JSON.parse(doc.vectors.find((v: { name: string }) => v.name === "bundle-multipart").canonical);
+  const decoded = vector.parts.map((p: { data: string }) => Buffer.from(p.data, "base64"));
+  const reconstructed = Buffer.concat(decoded).toString("utf8");
+  expect(Buffer.from(reconstructed, "utf8").toString("base64")).toBe(vector.bundleBytesBase64);
+  const formula = sha256Hex("osnova-review-bundle-v1\n" + vector.parts.map((p: { partSha256: string }) => p.partSha256 + "\n").join(""));
+  expect(formula).toBe(vector.bundleSha256);
 });

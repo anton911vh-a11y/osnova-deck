@@ -1,9 +1,11 @@
 import WebSocket from "ws";
+import { join } from "node:path";
+import { writeFile } from "node:fs/promises";
 import {
   CONTRACT_VERSION, HOST_ID_HEADER, VERSION_HEADER, isTunnelFrame, uiMountFor, type HostInfo, type TunnelFrame,
 } from "@osnova-deck/protocol";
 import type { Logger } from "@osnova-deck/acp-bridge";
-import type { HostConfig } from "./config.ts";
+import { osnovaDeckHome, type HostConfig } from "./config.ts";
 import type { UiRoute } from "./dshAgent.ts";
 import { LocalProxy, type SendFrame } from "./localProxy.ts";
 import { relayOrigin } from "./util.ts";
@@ -128,6 +130,11 @@ export class Tunnel {
               return;
             }
             route = { publicUrl, relayHost: frame.relayHost, uiMountBase: frame.uiMountBase };
+            if (typeof frame.relayKeyId === "string" && typeof frame.relayPublicKey === "string") {
+              writeFile(join(osnovaDeckHome(), "relay-pin.json"), JSON.stringify({
+                pinnedRelayKeyId: frame.relayKeyId, relayPublicKey: frame.relayPublicKey, pinnedAt: Date.now(), minimumAcceptedVersion: 1,
+              }), { mode: 0o600 }).catch(() => {});
+            }
             connectedAt = Date.now();
             this.attempts = 0;
             this.handlers.state("online");

@@ -790,6 +790,9 @@ export interface HelloOkFrame extends FrameBase {
   relayHost: string;
   uiMountBase: string;
   serverTime: IsoDate;
+  relayKeyId?: string;
+  relayPublicKey?: string;
+  keysSnapshot?: SignedSnapshot<Record<string, unknown>>;
 }
 export interface PingFrame extends FrameBase { type: "ping"; t: number }
 export interface PongFrame extends FrameBase { type: "pong"; t: number }

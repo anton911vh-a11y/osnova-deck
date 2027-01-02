@@ -746,7 +746,16 @@ export class RoomSpace {
       const keys: Array<Record<string, unknown>> = [];
       const meta: Record<string, unknown> = {};
       if (snapshot && typeof snapshot.signature === "string" && snapshot.kind === "keys") {
-        const relayPublicKey = optionalString(payload.relayPublicKey, "relayPublicKey");
+        let relayPublicKey = optionalString(payload.relayPublicKey, "relayPublicKey");
+        if (!relayPublicKey) {
+          const pin = await this.readJson<{ pinnedRelayKeyId?: string; relayPublicKey?: string }>(join(this.home, "relay-pin.json"));
+          if (pin?.relayPublicKey) {
+            if (pin.pinnedRelayKeyId && snapshot.relayKeyId && pin.pinnedRelayKeyId !== snapshot.relayKeyId) {
+              throw new HostError("forbidden", "relay key mismatch");
+            }
+            relayPublicKey = pin.relayPublicKey;
+          }
+        }
         if (!relayPublicKey) throw new HostError("forbidden", "relayPublicKey required to verify key snapshot");
         const { signature, ...body } = snapshot;
         if (!verifyHostPayload(relayPublicKey, body, signature)) throw new HostError("forbidden", "key snapshot signature mismatch");
@@ -1402,6 +1411,11 @@ export class RoomSpace {
         conflictOfInterest: payload.conflictOfInterest === true,
       };
       const reviewCoreSha256 = createHash("sha256").update(canonicalJson(reviewCore), "utf8").digest("hex");
+      if (payload.approvalId) {
+        const overrideReason = typeof payload.reason === "string" ? payload.reason : "";
+        const hash = overrideReviewPayloadHash(this.roomId, taskId, Number(assignment.taskVersion), verdict, overrideReason);
+        await this.consumeApproval("override_review", this.roomId, hash, { taskId, taskVersion: Number(assignment.taskVersion) });
+      }
       const manifest = (await this.getManifest()).manifest;
       let reviewReceipts: { runReceiptId?: string; startReceiptId?: string } = {};
       if (manifest.features.capabilityAuth) {
