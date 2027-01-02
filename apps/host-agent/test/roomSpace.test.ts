@@ -151,13 +151,13 @@ it("serves a conservative legacy manifest and persists validated policy updates"
   expect(legacy.manifest).toMatchObject({ schemaVersion: 1, protocolMin: 1, version: 0, policy: { reviewMode: "off" } });
 
   const saved = await space.setManifest({
-    manifestPatch: { policy: { allowSameHarnessReview: true }, limits: { maxRounds: 3 } },
+    manifestPatch: { policy: { requireSecondOwnerForConflictOverride: true }, limits: { maxRounds: 3 } },
     expectedVersion: 0,
     opId: "op-manifest-1",
   });
   expect(saved.manifest).toMatchObject({
-    schemaVersion: 2, protocolMin: 2, version: 1, roomId: "room_manifest",
-    policy: { reviewMode: "off", allowSameHarnessReview: true }, limits: { maxRounds: 3 },
+    schemaVersion: 1, protocolMin: 1, version: 1, manifestVersion: 1, policyVersion: 2, roomId: "room_manifest",
+    policy: { reviewMode: "off", requireSecondOwnerForConflictOverride: true }, limits: { maxRounds: 3 },
   });
   const stored = await space.getManifest();
   expect(stored.exists).toBe(true);
@@ -547,4 +547,40 @@ it("claimTask returns a host-signed execution grant and leases its prompt hash",
   expect((claimed.lease as Record<string, unknown>).grantId).toBe(grant.grantId);
   const tampered = { ...grantBody, promptSha256: sha256Hex("another prompt") };
   expect(verifyHostPayload(identity.publicKey, tampered, String(signature))).toBe(false);
+});
+
+it("issues, grants and atomically consumes approvals for protected policy flags", async () => {
+  const roomId = "room_approvals";
+  const space = new RoomSpace(home, roomId);
+  await space.setManifest({ manifestPatch: { policy: { requireSecondOwnerForConflictOverride: false } }, expectedVersion: 0, opId: "op-ap-1" });
+  // Old scopes are rejected.
+  await expect(space.dispatch("rooms.approvals.request", { scope: "override", payloadHash: "x", requesterId: "user:owner1", opId: "op-ap-2" }))
+    .rejects.toMatchObject({ message: expect.stringContaining("unknown-scope") });
+
+  const patch = { policy: { reviewMode: "off", allowSameHarnessReview: true, allowOwnerConflictOverride: false, requireSecondOwnerForConflictOverride: false } };
+  const payloadHash = sha256Hex(canonicalJson({ scope: "policy", roomId, baseManifestVersion: 1, manifestPatch: patch }));
+
+  const request = await space.dispatch("rooms.approvals.request", { scope: "policy", payloadHash, requesterId: "user:owner1", baseManifestVersion: 1, opId: "op-ap-3" });
+  expect(request).toMatchObject({ status: "pending" });
+  expect(String((request as any).requestId)).toMatch(/^apreq-/);
+  expect((request as any).approvalId).toBeUndefined();
+
+  // Requester cannot grant their own request.
+  await expect(space.dispatch("rooms.approvals.grant", { requestId: (request as any).requestId, payloadHash, approverId: "user:owner1", opId: "op-ap-4" }))
+    .rejects.toMatchObject({ code: "forbidden" });
+
+  const grant = await space.dispatch("rooms.approvals.grant", { requestId: (request as any).requestId, payloadHash, approverId: "user:owner2", opId: "op-ap-5" });
+  expect(grant).toMatchObject({ status: "approved" });
+  expect(String((grant as any).approvalId)).toMatch(/^aprv-/);
+
+  const got = await space.getApproval({ requestId: (request as any).requestId });
+  expect(got).toMatchObject({ approvalId: (grant as any).approvalId });
+
+  // Consume via setManifest with the protected flag change.
+  const saved = await space.setManifest({ manifestPatch: { policy: { allowSameHarnessReview: true } }, expectedVersion: 1, approvalId: (grant as any).approvalId, opId: "op-ap-6" });
+  expect(saved.manifest.policy.allowSameHarnessReview).toBe(true);
+
+  // Reuse is rejected.
+  await expect(space.setManifest({ manifestPatch: { policy: { allowOwnerConflictOverride: true } }, expectedVersion: 2, approvalId: (grant as any).approvalId, opId: "op-ap-7" }))
+    .rejects.toMatchObject({ code: "conflict" });
 });

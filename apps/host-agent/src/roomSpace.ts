@@ -3,11 +3,11 @@ import { appendFile, mkdir, open, readFile, rename, rm, unlink, writeFile } from
 import { basename, join, resolve, sep } from "node:path";
 import {
   ROOM_MANIFEST_FEATURES, ROOM_MANIFEST_LIMITS, ROOM_MANIFEST_POLICY, ROOM_PROTOCOL_VERSION,
-  type AgentInfo, type RoomEvent, type RoomKnowledgeDocument, type RoomKnowledgeEntry, type RoomManifest, type RoomManifestFeatures,
+  type AgentInfo, type RoomEvent, type RoomKnowledgeDocument, type RoomKnowledgeEntry, type RoomManifest, type RoomManifestFeatures, type RoomManifestPatch,
   type RoomManifestLimits, type RoomManifestPolicy, type RoomMessage,
 } from "@osnova-deck/protocol";
 import { HostError, record, string, optionalString } from "./util.ts";
-import { canonicalJson, loadOrCreateHostIdentity, signHostPayload, verifyRunReceipt, type SignedRunReceipt } from "./roomCrypto.ts";
+import { canonicalJson, loadOrCreateHostIdentity, sha256Hex, signHostPayload, verifyRunReceipt, type SignedRunReceipt } from "./roomCrypto.ts";
 import { renderReviewPrompt, renderReworkBlock } from "./roomPrompts.ts";
 
 const TTL_LOCK = 300_000;
@@ -25,6 +25,62 @@ const ROOM_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const TASK_ID_PATTERN = /^rtask-\d{6}$/;
 const SAFE_NAME_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N}._ -]{0,127}$/u;
 const MAX_MESSAGE_TEXT = 16_000;
+const APPROVAL_SCOPES = new Set(["policy", "override_review", "override_resolve"]);
+
+/** Deep-merge a manifest patch into the current manifest, returning only the changed sections with all keys (JCS order at serialization). */
+function canonicalManifestPatch(current: RoomManifest, rawPatch: Record<string, unknown>): RoomManifestPatch {
+  const patch: RoomManifestPatch = {};
+  if (rawPatch.policy !== undefined) {
+    const input = record(rawPatch.policy);
+    const merged: RoomManifestPolicy = { ...current.policy };
+    for (const [key, value] of Object.entries(input)) {
+      if (!MANIFEST_POLICY_KEYS.has(key)) throw new HostError("bad-request", `Unknown policy field: ${key}`);
+      if (key === "reviewMode") {
+        if (value !== "off" && value !== "advisory" && value !== "required") throw new HostError("bad-request", "Invalid reviewMode");
+        merged.reviewMode = value;
+      } else {
+        if (typeof value !== "boolean") throw new HostError("bad-request", `Invalid policy field: ${key}`);
+        (merged as unknown as Record<string, unknown>)[key] = value;
+      }
+    }
+    patch.policy = merged;
+  }
+  if (rawPatch.features !== undefined) {
+    const input = record(rawPatch.features);
+    const merged: RoomManifestFeatures = { ...current.features };
+    for (const [key, value] of Object.entries(input)) {
+      if (!MANIFEST_FEATURE_KEYS.has(key)) throw new HostError("bad-request", `Unknown feature: ${key}`);
+      if (typeof value !== "boolean") throw new HostError("bad-request", `Invalid feature: ${key}`);
+      (merged as unknown as Record<string, unknown>)[key] = value;
+    }
+    patch.features = merged;
+  }
+  if (rawPatch.limits !== undefined) {
+    const input = record(rawPatch.limits);
+    const merged: RoomManifestLimits = { ...current.limits };
+    for (const [key, value] of Object.entries(input)) {
+      if (!MANIFEST_LIMIT_KEYS.has(key)) throw new HostError("bad-request", `Unknown limit: ${key}`);
+      if (typeof value !== "number" || !Number.isInteger(value) || value < 1) throw new HostError("bad-request", `Invalid limit: ${key}`);
+      (merged as unknown as Record<string, unknown>)[key] = value;
+    }
+    if (merged.maxRounds < 1 || merged.maxRounds > 5) throw new HostError("bad-request", "maxRounds must be between 1 and 5");
+    patch.limits = merged;
+  }
+  return patch;
+}
+
+function policyApprovalPayloadHash(roomId: string, baseManifestVersion: number, manifestPatch: RoomManifestPatch): string {
+  return sha256Hex(canonicalJson({ scope: "policy", roomId, baseManifestVersion, manifestPatch }));
+}
+
+function overrideReviewPayloadHash(roomId: string, taskId: string, taskVersion: number, verdict: string, reason: string): string {
+  return sha256Hex(canonicalJson({ scope: "override_review", roomId, taskId, taskVersion, verdict, reason }));
+}
+
+function overrideResolvePayloadHash(roomId: string, taskId: string, taskVersion: number, reason: string): string {
+  return sha256Hex(canonicalJson({ scope: "override_resolve", roomId, taskId, taskVersion, reason }));
+}
+
 
 /** Features this host implementation can actually enforce. Enable them only after the corresponding logic lands. */
 const SUPPORTED_MANIFEST_FEATURES: RoomManifestFeatures = {
@@ -1676,6 +1732,112 @@ export class RoomSpace {
     return { manifest: stored, exists: true };
   }
 
+  private approvalsPath(): string { return this.path("meta", "approvals.jsonl"); }
+
+  private async readApprovalLines(): Promise<Array<Record<string, unknown>>> {
+    try {
+      const text = await readFile(this.approvalsPath(), "utf8");
+      return text.split("\n").filter(line => line.trim()).flatMap(line => {
+        try { const parsed = JSON.parse(line) as Record<string, unknown>; return parsed ? [parsed] : []; } catch { return []; }
+      });
+    } catch { return []; }
+  }
+
+  private async appendApprovalLine(line: Record<string, unknown>): Promise<void> {
+    await mkdir(this.path("meta"), { recursive: true });
+    await appendFile(this.approvalsPath(), JSON.stringify(line) + "\n");
+  }
+
+  /** rooms.approvals.request: create a pending approval request (scope policy|override_review|override_resolve). */
+  async approveRequest(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.serialize(async () => {
+      await this.ensure();
+      const scope = string(payload.scope, "scope");
+      if (!APPROVAL_SCOPES.has(scope)) throw new HostError("bad-request", "unknown-scope");
+      const requesterId = string(payload.requesterId ?? payload.actorId ?? "", "requesterId");
+      const payloadHash = string(payload.payloadHash, "payloadHash");
+      const requestId = optionalString(payload.requestId, "requestId") ?? `apreq-${randomUUID()}`;
+      if (!/^apreq-/.test(requestId)) throw new HostError("bad-request", "requestId must start with apreq-");
+      const now = Date.now();
+      const expiresAt = typeof payload.expiresAt === "number" && Number.isFinite(payload.expiresAt) ? payload.expiresAt : now + 600_000;
+      const line: Record<string, unknown> = {
+        kind: "request", requestId, roomId: this.roomId, scope, payloadHash, requesterId, createdAt: now, expiresAt, status: "pending", approvalId: null,
+        ...(typeof payload.taskId === "string" ? { taskId: payload.taskId } : {}),
+        ...(typeof payload.taskVersion === "number" ? { taskVersion: payload.taskVersion } : {}),
+        ...(typeof payload.baseManifestVersion === "number" ? { baseManifestVersion: payload.baseManifestVersion } : {}),
+      };
+      await this.appendApprovalLine(line);
+      await this.appendEvent("approval.requested", requesterId, undefined, { requestId, scope, payloadHash, expiresAt });
+      return { requestId, payloadHash, expiresAt, status: "pending" };
+    });
+  }
+
+  /** rooms.approvals.grant: approve a request as a different owner/admin. */
+  async grantApproval(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.serialize(async () => {
+      await this.ensure();
+      const requestId = string(payload.requestId, "requestId");
+      const payloadHash = string(payload.payloadHash, "payloadHash");
+      const approverId = string(payload.approverId ?? payload.actorId ?? "", "approverId");
+      const lines = await this.readApprovalLines();
+      const request = lines.find(line => line.kind === "request" && line.requestId === requestId);
+      if (!request) throw new HostError("not-found", "Unknown approval request");
+      if (request.payloadHash !== payloadHash) throw new HostError("conflict", "approval payloadHash mismatch");
+      if (request.requesterId === approverId) throw new HostError("forbidden", "Requester cannot approve their own request");
+      const now = Date.now();
+      if (typeof request.expiresAt === "number" && request.expiresAt < now) throw new HostError("conflict", "approval request expired");
+      const alreadyGranted = lines.some(line => line.kind === "grant" && line.requestId === requestId);
+      if (alreadyGranted || request.status !== "pending") throw new HostError("conflict", "approval already granted");
+      const approvalId = `aprv-${randomUUID()}`;
+      const grant: Record<string, unknown> = {
+        kind: "grant", approvalId, requestId, requesterId: request.requesterId, approverId, scope: request.scope,
+        roomId: this.roomId, payloadHash, grantedAt: now, expiresAt: request.expiresAt, usedAt: null, status: "approved",
+        ...(request.taskId !== undefined ? { taskId: request.taskId } : {}),
+        ...(request.taskVersion !== undefined ? { taskVersion: request.taskVersion } : {}),
+        ...(request.baseManifestVersion !== undefined ? { targetManifestVersion: request.baseManifestVersion } : {}),
+      };
+      await this.appendApprovalLine(grant);
+      await this.appendEvent("approval.granted", approverId, undefined, { approvalId, requestId, scope: request.scope, payloadHash });
+      return { approvalId, requestId, status: "approved", expiresAt: request.expiresAt };
+    });
+  }
+
+  /** rooms.approvals.get: read a request (pending has no approvalId) or a grant. */
+  async getApproval(payload: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+    const requestId = optionalString(payload.requestId, "requestId");
+    const approvalId = optionalString(payload.approvalId, "approvalId");
+    const lines = await this.readApprovalLines();
+    if (approvalId) return lines.find(line => line.kind === "grant" && line.approvalId === approvalId) ?? null;
+    if (requestId) {
+      const request = lines.find(line => line.kind === "request" && line.requestId === requestId);
+      if (!request) return null;
+      const grant = lines.find(line => line.kind === "grant" && line.requestId === requestId);
+      return { ...request, ...(grant ? { approvalId: grant.approvalId, status: "approved" } : {}) };
+    }
+    return null;
+  }
+
+  /** Consume an approved grant for a scope/payload hash, marking usedAt atomically (append-only). */
+  private async consumeApproval(
+    scope: string, roomId: string, payloadHash: string,
+    match: { taskId?: string; taskVersion?: number; baseManifestVersion?: number } = {},
+  ): Promise<Record<string, unknown>> {
+    const lines = await this.readApprovalLines();
+    const usedIds = new Set(lines.filter(line => line.kind === "use").map(line => String(line.approvalId)));
+    const now = Date.now();
+    const grant = lines.find(line => line.kind === "grant" && line.scope === scope && line.roomId === roomId &&
+      line.payloadHash === payloadHash && line.status === "approved" && !usedIds.has(String(line.approvalId)));
+    if (!grant) throw new HostError("conflict", "approval-mismatch");
+    if (grant.approverId === grant.requesterId) throw new HostError("forbidden", "approval approver is the requester");
+    if (typeof grant.expiresAt === "number" && grant.expiresAt < now) throw new HostError("conflict", "approval expired");
+    if (match.taskId !== undefined && grant.taskId !== match.taskId) throw new HostError("conflict", "approval-mismatch");
+    if (match.taskVersion !== undefined && grant.taskVersion !== match.taskVersion) throw new HostError("conflict", "approval-mismatch");
+    if (match.baseManifestVersion !== undefined && grant.targetManifestVersion !== match.baseManifestVersion) throw new HostError("conflict", "approval-mismatch");
+    await this.appendApprovalLine({ kind: "use", approvalId: grant.approvalId, usedAt: now });
+    await this.appendEvent("approval.used", String(grant.approverId ?? "system"), undefined, { approvalId: grant.approvalId, scope });
+    return { ...grant, usedAt: now, status: "used" };
+  }
+
   async setManifest(payload: Record<string, unknown>): Promise<{ manifest: RoomManifest }> {
     return this.serialize(async () => {
       await this.ensure();
@@ -1684,70 +1846,61 @@ export class RoomSpace {
       if (typeof expectedVersion !== "number" || !Number.isInteger(expectedVersion) || expectedVersion < 0) {
         throw new HostError("bad-request", "expectedVersion is required");
       }
-      if (expectedVersion !== current.manifest.version) {
-        throw new HostError("conflict", "manifest version conflict");
-      }
+      if (expectedVersion !== current.manifest.version) throw new HostError("conflict", "manifest version conflict");
       const rawPatch = record(payload.manifestPatch ?? payload.patch ?? {});
       for (const key of Object.keys(rawPatch)) {
         if (!["policy", "features", "limits"].includes(key)) throw new HostError("bad-request", `Unknown manifest section: ${key}`);
       }
+      const manifestPatch = canonicalManifestPatch(current.manifest, rawPatch);
       const next: RoomManifest = {
         ...current.manifest,
-        policy: { ...current.manifest.policy },
-        features: { ...current.manifest.features },
-        limits: { ...current.manifest.limits },
+        policy: (manifestPatch.policy ?? current.manifest.policy) as RoomManifestPolicy,
+        features: (manifestPatch.features ?? current.manifest.features) as RoomManifestFeatures,
+        limits: (manifestPatch.limits ?? current.manifest.limits) as RoomManifestLimits,
       };
-      if (rawPatch.policy !== undefined) {
-        const patch = record(rawPatch.policy);
-        for (const [key, value] of Object.entries(patch)) {
-          if (!MANIFEST_POLICY_KEYS.has(key)) throw new HostError("bad-request", `Unknown policy field: ${key}`);
-          if (key === "reviewMode") {
-            if (value !== "off" && value !== "advisory" && value !== "required") throw new HostError("bad-request", "Invalid reviewMode");
-            next.policy.reviewMode = value;
-          } else {
-            if (typeof value !== "boolean") throw new HostError("bad-request", `Invalid policy field: ${key}`);
-            (next.policy as unknown as Record<string, unknown>)[key] = value;
-          }
+      const reviewMode = next.policy.reviewMode;
+      if (reviewMode !== "off") {
+        if (!next.features.review || !next.features.capabilityAuth || !next.features.artifacts || next.protocolMin < 2) {
+          throw new HostError("conflict", "config-invalid");
         }
       }
-      if (rawPatch.features !== undefined) {
-        const patch = record(rawPatch.features);
-        for (const [key, value] of Object.entries(patch)) {
-          if (!MANIFEST_FEATURE_KEYS.has(key)) throw new HostError("bad-request", `Unknown feature: ${key}`);
-          if (typeof value !== "boolean") throw new HostError("bad-request", `Invalid feature: ${key}`);
-          if (value && !SUPPORTED_MANIFEST_FEATURES[key as keyof RoomManifestFeatures]) {
-            throw new HostError("conflict", `Host does not support feature: ${key}`);
-          }
-          (next.features as unknown as Record<string, unknown>)[key] = value;
+      if (next.features.review && (!next.features.capabilityAuth || !next.features.artifacts)) {
+        throw new HostError("conflict", "config-invalid");
+      }
+      for (const [key, value] of Object.entries(next.features)) {
+        if (value && !SUPPORTED_MANIFEST_FEATURES[key as keyof RoomManifestFeatures]) {
+          throw new HostError("conflict", "feature-disabled");
         }
       }
-      if (rawPatch.limits !== undefined) {
-        const patch = record(rawPatch.limits);
-        for (const [key, value] of Object.entries(patch)) {
-          if (!MANIFEST_LIMIT_KEYS.has(key)) throw new HostError("bad-request", `Unknown limit: ${key}`);
-          if (typeof value !== "number" || !Number.isInteger(value) || value < 1) throw new HostError("bad-request", `Invalid limit: ${key}`);
-          (next.limits as unknown as Record<string, unknown>)[key] = value;
-        }
-        if (next.limits.maxRounds < 1 || next.limits.maxRounds > 5) throw new HostError("bad-request", "maxRounds must be between 1 and 5");
-      }
-      if (next.policy.reviewMode !== "off" && !next.features.review) {
-        throw new HostError("conflict", "reviewMode requires the review feature");
+      if (next.features.capabilityAuth && next.protocolMin < 2) throw new HostError("conflict", "config-invalid");
+      const prevPolicy = current.manifest.policy;
+      const protectedFlagsChanged = next.policy.allowSameHarnessReview !== prevPolicy.allowSameHarnessReview ||
+        next.policy.allowOwnerConflictOverride !== prevPolicy.allowOwnerConflictOverride;
+      if (protectedFlagsChanged) {
+        const payloadHash = policyApprovalPayloadHash(this.roomId, current.manifest.version, manifestPatch);
+        const approvalId = optionalString(payload.approvalId, "approvalId");
+        if (!approvalId) throw new HostError("forbidden", "approvalId required for protected policy flags");
+        await this.consumeApproval("policy", this.roomId, payloadHash, { baseManifestVersion: current.manifest.version });
       }
       if (!current.exists) {
-        next.schemaVersion = ROOM_PROTOCOL_VERSION;
-        next.protocolMin = ROOM_PROTOCOL_VERSION;
+        next.schemaVersion = typeof payload.schemaVersion === "number" ? payload.schemaVersion : 1;
+        next.protocolMin = typeof payload.protocolMin === "number" ? payload.protocolMin : 1;
         next.roomId = this.roomId;
         next.createdAt = Date.now();
+        next.policyVersion = 1;
       }
       next.version = current.manifest.version + 1;
+      next.manifestVersion = next.version;
+      next.policyVersion = (typeof current.manifest.policyVersion === "number" ? current.manifest.policyVersion : 1) + (manifestPatch.policy ? 1 : 0);
       next.updatedAt = Date.now();
+      next.updatedBy = optionalString(payload.updatedBy ?? payload.actorId, "updatedBy") ?? "system";
       await this.writeJsonAtomic(this.path("manifest.json"), next);
-      const actorId = optionalString(payload.actorId, "actorId") ?? "system";
-      await this.appendEvent("policy.updated", actorId, undefined, {
-        version: next.version,
-        policy: next.policy,
-        features: next.features,
-        limits: next.limits,
+      await mkdir(this.path("meta"), { recursive: true });
+      await appendFile(this.path("meta", "policy-history.jsonl"), JSON.stringify({
+        version: next.version, policyVersion: next.policyVersion, updatedBy: next.updatedBy, updatedAt: next.updatedAt, patch: manifestPatch,
+      }) + "\n");
+      await this.appendEvent("policy.updated", next.updatedBy, undefined, {
+        version: next.version, policyVersion: next.policyVersion, policy: next.policy, features: next.features, limits: next.limits,
       });
       return { manifest: next };
     });
@@ -1777,7 +1930,7 @@ export class RoomSpace {
   /** Idempotent mutation wrapper: an opId replay returns the stored result; a different payload is a conflict. */
   async dispatch(cmd: string, payload: Record<string, unknown>): Promise<unknown> {
     const name = cmd.replace(/^rooms\./, "");
-    const mutating = /^(tasks\.(create|claim|start|finish|cancel|heartbeat|release|sweep|submit)|reviews\.(claim|start|create)|knowledge\.(publish|delete)|messages\.post|team\.set|agents\.sync|manifest\.set|artifacts\.store|keys\.sync)$/.test(name);
+    const mutating = /^(tasks\.(create|claim|start|finish|cancel|heartbeat|release|sweep|submit)|reviews\.(claim|start|create)|knowledge\.(publish|delete)|messages\.post|team\.set|agents\.sync|manifest\.set|artifacts\.store|keys\.sync|approvals\.(request|grant))$/.test(name);
     const opId = typeof payload.opId === "string" && payload.opId.trim() ? payload.opId.trim() : undefined;
     const payloadSha256 = opId ? createHash("sha256").update(canonicalJson({ ...payload, opId: undefined }), "utf8").digest("hex") : "";
     if (mutating && opId) {
@@ -1809,6 +1962,9 @@ export class RoomSpace {
       case "reviews.create": return this.createReview(payload);
       case "reviews.list": return this.listReviews(payload);
       case "reviews.get": return this.getReview(payload);
+      case "approvals.request": return this.approveRequest(payload);
+      case "approvals.grant": return this.grantApproval(payload);
+      case "approvals.get": return this.getApproval(payload);
       case "artifacts.store": return this.storeArtifact(payload);
       case "artifacts.read": return this.readArtifact(payload);
       case "keys.sync": return this.syncKeys(payload);

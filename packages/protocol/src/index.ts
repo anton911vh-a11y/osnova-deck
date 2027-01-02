@@ -587,6 +587,11 @@ export interface RoomManifest {
   protocolMin: number;
   roomId: string;
   version: number;
+  /** v13 alias of `version`; written equal to `version`. */
+  manifestVersion?: number;
+  /** Policy mutation counter (starts at 1, increments on policy changes). */
+  policyVersion?: number;
+  updatedBy?: string;
   createdAt: number;
   updatedAt: number;
   policy: RoomManifestPolicy;
@@ -602,6 +607,8 @@ export interface RoomManifestPatch {
 
 export interface RoomPolicyView {
   manifest: RoomManifest;
+  manifestVersion?: number;
+  policyVersion?: number;
   /** False when the manifest was read from a live room host; true when only a cached/legacy fallback is available. */
   policyStale: boolean;
   /** Whether manifest.json exists on the host / was ever cached. */
@@ -978,4 +985,264 @@ export function isRequest(msg: JsonRpcMessage): msg is JsonRpcRequest {
 
 export function isNotification(msg: JsonRpcMessage): msg is JsonRpcNotification {
   return typeof (msg as JsonRpcNotification).method === "string" && (msg as JsonRpcNotification).id === undefined;
+}
+
+/* ------------------------------------------------------------------ */
+/* Harness space v13 — signed primitives, approvals, snapshots, events */
+/* ------------------------------------------------------------------ */
+
+export type RunReceiptPhase = "start" | "finish";
+export type RunReceiptPurpose = "task" | "review";
+export type RunReceiptCoreType = "result" | "review";
+
+/** Normative RunReceipt (receipt.v1): single schema for start/finish, task/review. */
+export interface RunReceipt {
+  schemaVersion: "receipt.v1";
+  receiptId: string;
+  phase: RunReceiptPhase;
+  startReceiptId?: string | null;
+  roomId: string;
+  taskId: string;
+  purpose: RunReceiptPurpose;
+  hostId: string;
+  agentId: string;
+  actorId: string;
+  grantId: string;
+  leaseId: string;
+  assignmentId?: string | null;
+  bundleSha256?: string | null;
+  taskVersion?: number | null;
+  resultVersion?: number | null;
+  promptSha256: string;
+  coreType?: RunReceiptCoreType | null;
+  resultSha256?: string | null;
+  outputSha256?: string | null;
+  artifactChecksums?: Record<string, string>;
+  rawOutputSha256?: string | null;
+  issuedAt: number;
+  expiresAt: number;
+  nonce: string;
+  keyId: string;
+  signature: string;
+}
+
+export interface ExecutionGrant {
+  schemaVersion: "grant.v1";
+  kind: "execution";
+  grantId: string;
+  roomId: string;
+  taskId: string;
+  leaseId: string;
+  actorId: string;
+  hostId: string;
+  agentId: string;
+  promptSha256: string;
+  issuedAt: number;
+  expiresAt: number;
+  nonce: string;
+  keyId: string;
+  signature: string;
+}
+
+export interface ReviewGrant {
+  schemaVersion: "grant.v1";
+  kind: "review";
+  grantId: string;
+  roomId: string;
+  taskId: string;
+  assignmentId: string;
+  leaseId: string;
+  reviewer: string;
+  reviewerHostId: string;
+  bundleRef: string;
+  bundleParts: string[];
+  bundleSha256: string;
+  taskVersion: number;
+  resultVersion: number;
+  artifactChecksums: Record<string, string>;
+  promptSha256: string;
+  issuedAt: number;
+  expiresAt: number;
+  nonce: string;
+  keyId: string;
+  signature: string;
+}
+
+/** Portable result core (resultSha256 = SHA256(JCS(resultCore))). No host-added fields or local paths. */
+export interface ResultCore {
+  taskId: string;
+  version: number;
+  origin: "agent" | "orchestration";
+  producedBy: string;
+  authors: string[];
+  model?: string;
+  baseTaskVersion: number;
+  workspaceFingerprint?: string;
+  environment: Record<string, unknown>;
+  summary: string;
+  artifacts: unknown[];
+  changes: Record<string, unknown>;
+  checks: unknown[];
+  openQuestions: unknown[];
+  contextRefs: unknown[];
+  reproducibility: Record<string, unknown>;
+}
+
+/** Portable review core (reviewSha256 = SHA256(JCS(reviewCore))). */
+export interface ReviewCore {
+  taskId: string;
+  reviewer: string;
+  reviewerKind: "agent" | "human";
+  assignmentId: string;
+  taskVersion: number;
+  resultVersion: number;
+  artifactChecksums: Record<string, string>;
+  bundleSha256: string;
+  verdict: "approved" | "changes_requested" | "blocked";
+  summary: string;
+  criteria: unknown[];
+  findings: unknown[];
+  checks: unknown[];
+  rawOutputSha256: string | null;
+  reason: string | null;
+  conflictOfInterest: boolean;
+}
+
+export interface ReviewLease {
+  leaseId: string;
+  grantId?: string;
+  assignmentId: string;
+  taskId: string;
+  holder: string;
+  handlerHostId: string | null;
+  ttlMs: number;
+  expiresAt: number;
+  heartbeatBy: "relay" | "agent";
+  status: "active" | "expired" | "released";
+  startReceiptId?: string;
+}
+
+export type ApprovalScope = "policy" | "override_review" | "override_resolve";
+export type ApprovalRequestStatus = "pending" | "approved" | "used" | "expired" | "cancelled";
+
+export interface ApprovalRequest {
+  requestId: string;
+  roomId: string;
+  scope: ApprovalScope;
+  payloadHash: string;
+  requesterId: string;
+  taskId?: string;
+  taskVersion?: number;
+  assignmentId?: string;
+  baseManifestVersion?: number;
+  createdAt: number;
+  expiresAt: number;
+  status: ApprovalRequestStatus;
+  approvalId?: string;
+}
+
+export interface ApprovalGrant {
+  approvalId: string;
+  requestId: string;
+  requesterId: string;
+  approverId: string;
+  scope: ApprovalScope;
+  roomId: string;
+  taskId?: string;
+  taskVersion?: number;
+  targetManifestVersion?: number;
+  payloadHash: string;
+  expiresAt: number;
+  grantedAt: number;
+  usedAt?: number | null;
+  status: "approved" | "used" | "expired" | "revoked";
+}
+
+export type SignedSnapshotKind = "keys" | "access" | "bindings";
+
+export interface SignedSnapshot<T = Record<string, unknown>> {
+  schemaVersion: 1;
+  kind: SignedSnapshotKind;
+  relayKeyId: string;
+  issuedAt: number;
+  expiresAt: number;
+  payload: T;
+  signature: string;
+}
+
+export interface WorkspaceBindingSummary {
+  hostId: string;
+  roomId: string;
+  access: "readwrite" | "readonly" | "none";
+  canRunTests: boolean;
+  gitCommit: string;
+  dirtyDigest: string;
+  bindingFingerprint: string;
+  revision: number;
+  removed?: boolean;
+}
+
+export interface SignedBindingsSnapshot extends SignedSnapshot<{
+  schemaVersion: number;
+  roomId: string;
+  generatedAt: number;
+  lastRevision: number;
+  bindings: WorkspaceBindingSummary[];
+}> {}
+
+export interface HostSignedBindingsSync {
+  schemaVersion: 1;
+  kind: "bindings.sync";
+  hostId: string;
+  keyId: string;
+  revision: number;
+  issuedAt: number;
+  expiresAt: number;
+  nonce: string;
+  payload: {
+    revision: number;
+    roomId: string;
+    access: "readwrite" | "readonly" | "none";
+    canRunTests: boolean;
+    gitCommit: string;
+    dirtyDigest: string;
+    bindingFingerprint: string;
+    removed?: boolean;
+  };
+  signature: string;
+}
+
+export interface RelayPin {
+  pinnedRelayKeyId: string;
+  relayPublicKey: string;
+  pinnedAt: number;
+  validUntil?: number;
+  chain: Array<{ relayKeyId: string; publicKey: string; signedByPrevious: string | null; signature: string }>;
+  previousRelayKeyIds: string[];
+  minimumAcceptedVersion: number;
+}
+
+export interface CommandEnvelope {
+  commandId: string;
+  roomId: string;
+  actor: { id: string; kind: "user" | "host" | "agent" | "service"; role?: string; scopes?: string[]; userId?: string };
+  consentEpoch?: number;
+  issuedAt: number;
+  expiresAt: number;
+  nonce: string;
+  payloadSha256: string;
+  relayKeyId: string;
+  signature: string;
+}
+
+export interface RoomStreamEventV2 {
+  protocol: 2;
+  type: string;
+  roomId: string;
+  at: IsoDate;
+  eventId: string;
+  seq: number;
+  taskId?: string;
+  detail?: Record<string, unknown>;
+  legacy?: boolean;
 }
